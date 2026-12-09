@@ -8,7 +8,7 @@ import { AIcon, Chip, Empty, KV, Meter, Section } from "./ui";
 const REFRESH_MS = 15_000;
 const usd2 = (x: number) => `$${x.toFixed(2)}`;
 const perM = (x: number) => `$${x.toFixed(2)}`;
-const MEDIA_LABEL: Record<string, string> = { image: "Portrait (image)", tts: "Voice line (TTS)", transcribe: "Transcription" };
+const MEDIA_LABEL: Record<string, string> = { image: "Portrait (Workers AI image, estimate)" };
 
 export function SpendPanel({ onAuthError }: { onAuthError: (e: AuthError) => void }) {
   const [data, setData] = useState<SpendResponse | null>(null);
@@ -62,7 +62,7 @@ export function SpendPanel({ onAuthError }: { onAuthError: (e: AuthError) => voi
       )}
 
       <p className="adm-note meta">
-        <AIcon name="info" size={13} /> Hackathon credit: $100, $58.76 left at Sat Nov 7 4:45pm EST (GCP Billing → Credits); billing lags a few hours.
+        <AIcon name="info" size={13} /> The cap is monthly (UTC) and starts again at zero when the month changes. Text runs on Claude since Dec 9, 2026; rows before that are the hackathon's Gemini spend.
       </p>
 
       <div className="adm-cols">
@@ -71,14 +71,14 @@ export function SpendPanel({ onAuthError }: { onAuthError: (e: AuthError) => voi
             <>
               <div className="adm-spendbig">
                 <span className="adm-spendnum">{usd2(s.usd)}</span>
-                <span className="muted"> of {usd2(s.cap)} cap</span>
+                <span className="muted"> of {usd2(s.cap)} cap this month</span>
                 <span className="faint"> · {usd2(left ?? 0)} left · {Math.round((s.usd / s.cap) * 100)}%</span>
               </div>
-              <Meter value={s.usd} max={s.cap} marks={[{ at: s.cap * 0.8, label: "80%" }]} label="App-wide spend against the cap" />
+              <Meter value={s.usd} max={s.cap} marks={[{ at: s.cap * 0.8, label: "80%" }]} label="This month's app-wide spend against the cap" />
               <KV
                 rows={[
                   ["Capped", s.capped ? <span className="adm-bad">yes: every model call throws like the kill switch; new sessions get the offline engine</span> : "no"],
-                  ["Cap (SPEND_CAP_USD)", usd2(s.cap)],
+                  ["Cap (SPEND_CAP_USD, per UTC month)", usd2(s.cap)],
                   ["Counts", "text models (session agent usage, at pricing.ts) + media at per-call estimates"],
                   ["Not counted", "local dev and eval runs (they write the local D1)"],
                 ]}
@@ -166,7 +166,7 @@ export function SpendPanel({ onAuthError }: { onAuthError: (e: AuthError) => voi
                 </table>
               </div>
               <p className="meta faint">
-                Checked against GCP Billing (SKU report, Sat Nov 7). Search grounding {usd2(data.searchQueryUsd * 1000)} per 1,000 queries. Per-session costs recorded before {new Date(data.pricesFixedAt).toUTCString().replace(":00 GMT", " UTC")} priced 3.8 / 3.6 Flash at half these rates; the sessions list shows them corrected.
+                Claude list prices, not yet checked against an invoice. Web search {usd2(data.searchQueryUsd * 1000)} per 1,000 searches. Per-session costs recorded before {new Date(data.pricesFixedAt).toUTCString().replace(":00 GMT", " UTC")} priced 3.8 / 3.6 Flash at half these rates; the sessions list shows them corrected.
               </p>
             </>
           ) : (

@@ -6,7 +6,7 @@
 import { z } from "zod";
 import { modelSchema } from "../../shared/schema";
 import { buildParams, createClaudeLlm, extractJsonText, LlmError, messagesFor, reasoningFor } from "../../worker/engine/llm-port";
-import { costOf } from "../../worker/engine/pricing";
+import { costOf, monthOf } from "../../worker/engine/pricing";
 import type { CodeCase } from "./code-cases";
 
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-9;
@@ -64,6 +64,14 @@ export const CLAUDE_CASES: CodeCase[] = [
       const list = costOf({ model: "claude-sonnet-5-5", inputTokens: 10_000, cachedTokens: 3_000, cacheWriteTokens: 1_000, outputTokens: 2_000, thoughtTokens: 0 }, { cache: false });
       const haiku = costOf({ model: "claude-haiku-5-5", inputTokens: 1_000_000, outputTokens: 1_000_000, thoughtTokens: 0 });
       return { pass: near(c, want) && near(list, (10_000 * 2 + 2_000 * 10) / 1e6) && near(haiku, 0.6), detail: `${c.toFixed(5)} (want ${want.toFixed(5)}), list ${list.toFixed(5)}, haiku 1M/1M ${haiku}` };
+    },
+  },
+  {
+    name: "the spend cap's month is the UTC calendar month (Nov 30 23:59 and Dec 1 00:00 differ)",
+    run: () => {
+      const a = monthOf(new Date("2026-11-30T23:59:59Z"));
+      const b = monthOf(new Date("2026-12-01T00:00:00Z"));
+      return { pass: a === "2026-11" && b === "2026-12", detail: `${a} -> ${b}` };
     },
   },
 ];

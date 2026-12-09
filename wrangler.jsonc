@@ -22,10 +22,9 @@
     "ENGINE": "real",
     // Kill switch (D-032): "false" turns all model calls off and forces the mock engine.
     "GENERATION_ENABLED": "true",
-    // Spend caps (worker/spend.ts). App-wide, since the ledger started (Sat Nov 7): at the cap every
-    // model call stops like the kill switch. The ledger still holds what the hackathon spent on Google
-    // Cloud, so the room left for Claude is this cap minus /api/health -> spend.usd. Per session: past
-    // the soft cap no more small cards; past the hard cap no more calls.
+    // Spend caps (worker/spend.ts). SPEND_CAP_USD is per UTC calendar month and starts again at zero
+    // when the month changes: at the cap every model call stops like the kill switch. Per session:
+    // past the soft cap no more small cards; past the hard cap no more calls.
     "SPEND_CAP_USD": "40",
     "SESSION_SOFT_CAP_USD": "2.5",
     "SESSION_HARD_CAP_USD": "5"

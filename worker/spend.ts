@@ -2,28 +2,31 @@
  * Spend guard (owner, Sat Nov 7: "make sure it's not gonna exceed 100").
  *
  * One ledger for the whole app in D1 (`spend_ledger`, one row per UTC day). Every model call adds
- * its cost: the session agent's usage sink (text models, priced by worker/engine/pricing.ts at the
- * prices GCP Billing actually charged) and the media routes (portraits, voice, transcription, at
- * per-call estimates). Two caps read it:
+ * its cost: the session agent's usage sink (Claude, priced by worker/engine/pricing.ts) and the
+ * media routes (portraits at a per-call estimate, PDF reading by its tokens). Two caps read it:
  *
- *   SPEND_CAP_USD          (default 30) all spend since the ledger started (Sat Nov 7 ~4:45pm EST,
- *                          when $58.76 of the $100 hackathon credit was left). At the cap, every
- *                          model call throws GenerationDisabledError, exactly like the D-032 kill
+ *   SPEND_CAP_USD          (default 30) a MONTHLY cap: the spend of the current UTC calendar month
+ *                          (owner, Dec 9 2026). It starts again at zero when the month changes;
+ *                          earlier months stay in the table for /admin. At the cap, every model
+ *                          call throws GenerationDisabledError, exactly like the D-032 kill
  *                          switch: new sessions get the offline engine, running ones finish on it.
+ *                          Until Dec 2026 this was one total since Nov 7 (the hackathon's Gemini spend).
  *   SESSION_SOFT_CAP_USD   (default 2.5) one session: no more small cards for the rest of the life.
  *   SESSION_HARD_CAP_USD   (default 5) one session: no more model calls (the offline engine finishes it).
  *
  * The total is cached per isolate for a few seconds, so the check costs no D1 read on most calls.
- * Any D1 failure fails OPEN (the expo must not stall on a ledger hiccup): the GCP budget alerts and
- * the kill switch are the backstop.
+ * Any D1 failure fails OPEN (a ledger hiccup must not stall a life): the kill switch and the
+ * Claude Console's own spend limit are the backstop.
  */
+import { monthOf } from "./engine/pricing";
+
 export type SpendEnv = { DB?: D1Database; SPEND_CAP_USD?: string };
 
 const TTL_MS = 5_000;
 const day = () => new Date().toISOString().slice(0, 10);
 
 let ensured: Promise<void> | null = null;
-let cache: { total: number; at: number } | null = null;
+let cache: { total: number; at: number; month: string } | null = null;
 let pending = 0;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -55,20 +58,22 @@ function ensure(db: D1Database): Promise<void> {
   return ensured;
 }
 
-async function readTotal(db: D1Database): Promise<number> {
+async function readTotal(db: D1Database, month: string): Promise<number> {
   await ensure(db);
-  const r = await db.prepare("SELECT COALESCE(SUM(usd), 0) AS t FROM spend_ledger").first<{ t: number }>();
+  const r = await db.prepare("SELECT COALESCE(SUM(usd), 0) AS t FROM spend_ledger WHERE substr(day, 1, 7) = ?1").bind(month).first<{ t: number }>();
   return Number(r?.t ?? 0);
 }
 
-/** All recorded spend (USD), including what this isolate hasn't flushed yet. */
+/** This UTC month's recorded spend (USD), including what this isolate hasn't flushed yet. */
 export async function spendTotal(env: SpendEnv): Promise<number> {
   if (!env.DB) return pending;
-  if (!cache || Date.now() - cache.at > TTL_MS) cache = { total: await readTotal(env.DB), at: Date.now() };
+  const month = monthOf();
+  // A cache from last month is stale the moment the month changes, whatever its age.
+  if (!cache || cache.month !== month || Date.now() - cache.at > TTL_MS) cache = { total: await readTotal(env.DB, month), at: Date.now(), month };
   return cache.total + pending;
 }
 
-/** True once the app-wide cap is reached. Fails open. */
+/** True once this month's app-wide cap is reached. Fails open. */
 export async function overCap(env: SpendEnv): Promise<boolean> {
   if (!env.DB) return false;
   try {
@@ -88,7 +93,7 @@ async function flush(db: D1Database): Promise<void> {
       .prepare("INSERT INTO spend_ledger (day, usd) VALUES (?1, ?2) ON CONFLICT(day) DO UPDATE SET usd = usd + ?2, updated_at = datetime('now')")
       .bind(day(), x)
       .run();
-    if (cache) cache.total += x;
+    if (cache && cache.month === monthOf()) cache.total += x;
   } catch {
     pending += x; // try again with the next flush
   }
@@ -127,11 +132,11 @@ export async function spendRows(env: SpendEnv): Promise<{ day: string; usd: numb
 }
 
 /** For /api/health and /admin. */
-export async function spendStatus(env: SpendEnv): Promise<{ usd: number; cap: number; capped: boolean } | null> {
+export async function spendStatus(env: SpendEnv): Promise<{ usd: number; cap: number; capped: boolean; month: string } | null> {
   if (!env.DB) return null;
   try {
     const usd = await spendTotal(env);
-    return { usd: Math.round(usd * 100) / 100, cap: capUsd(env), capped: usd >= capUsd(env) };
+    return { usd: Math.round(usd * 100) / 100, cap: capUsd(env), capped: usd >= capUsd(env), month: monthOf() };
   } catch {
     return null;
   }

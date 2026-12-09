@@ -42,3 +42,9 @@ export function costOf(
   const readPrice = p.cached ?? p.in * CACHED_INPUT_FACTOR;
   return (plain * p.in + read * readPrice + write * p.in * CACHE_WRITE_FACTOR + (u.outputTokens + u.thoughtTokens) * p.out) / 1_000_000 + (u.searchQueries ?? 0) * SEARCH_QUERY_USD;
 }
+
+/**
+ * The UTC calendar month of a date, "YYYY-MM": the app-wide spend cap (worker/spend.ts) counts the
+ * ledger days that start with it, so it starts again at zero when the month changes.
+ */
+export const monthOf = (d: Date = new Date()) => d.toISOString().slice(0, 7);
