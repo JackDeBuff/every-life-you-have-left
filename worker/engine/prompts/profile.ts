@@ -73,10 +73,10 @@ export function profilePrompt(input: StartInput, quotes: { id: string; text: str
 }
 
 /**
- * Real-world facts via Google Search (playtest, Sat Nov 7: a remote worker was placed in her
+ * Real-world facts via web search (Google Search until Dec 2026, now Claude web search; playtest, Sat Nov 7: a remote worker was placed in her
  * employer's HQ district). One grounded call when the profile is built, in parallel with it.
  */
-export const GROUND_SYSTEM = `You look up a few real-world facts for a life simulator, with Google Search, about the employer, school and city a person mentioned. The simulator uses them so it never guesses where someone works or what it pays.
+export const GROUND_SYSTEM = `You look up a few real-world facts for a life simulator, with web search, about the employer, school and city a person mentioned. The simulator uses them so it never guesses where someone works or what it pays.
 
 - Find in THEIR WORDS the employer(s), school(s) and city they named. Look up only organisations and places, never the person (never search their name). Only a real, named organisation they work for or attend counts: "a Paystack-style startup", "a big bank", "a company like Google" are not names, so skip them.
 - Employer: where its offices in or near their city actually are (all of them, not only the headquarters), its usual work mode (remote, hybrid, on-site), the typical pay band for their role there, and the typical commute to those offices.

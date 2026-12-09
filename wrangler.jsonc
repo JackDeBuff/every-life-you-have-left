@@ -12,22 +12,20 @@
   "observability": { "enabled": true }, // never console.log request bodies (personal data)
   "limits": { "cpu_ms": 60000 },
   "vars": {
-    "GCP_PROJECT": "triangle-ai-hack-2026",
-    "GCP_LOCATION": "global",
-    "MODEL_HEAVY": "gemini-3.8-flash",
-    "MODEL_FAST": "gemini-3.5-flash-lite",
-    "MODEL_QUALITY": "gemini-4-argon",
-    "MODEL_FALLBACK": "gemini-3.6-flash",
-    // Verified Sat Nov 7: portraits (illustrated) and Gemini TTS on Agent Platform.
-    "MODEL_IMAGE": "gemini-3.1-flash-image",
-    "MODEL_TTS": "gemini-3.8-flash-tts",
+    // Text: Claude (secret ANTHROPIC_API_KEY). Heavy writes lives, years, forks; fast writes small
+    // cards, branches, folds. The engine's own defaults are in worker/engine/models.ts.
+    "MODEL_HEAVY": "claude-sonnet-5-5",
+    "MODEL_FAST": "claude-haiku-5-5",
+    // Portraits (illustrated): Cloudflare Workers AI, through the AI binding below.
+    "MODEL_IMAGE": "@cf/black-forest-labs/flux-2-klein-4b",
     // Session engine: "real" = worker/engine/index.ts (falls back to mock if missing), "mock" = engine-mock.ts.
     "ENGINE": "real",
-    // Kill switch (D-032): "false" turns all Gemini calls off and forces the mock engine.
+    // Kill switch (D-032): "false" turns all model calls off and forces the mock engine.
     "GENERATION_ENABLED": "true",
-    // Spend caps (worker/spend.ts). App-wide, since the ledger started (Sat Nov 7 ~5pm EST, when
-    // $58.76 of the $100 hackathon credit was left): at the cap every model call stops like the
-    // kill switch. Raised 30 -> 40 on Sun Nov 8 ~3:30am for judging (still leaves ~$18 of credit). Per session: past the soft cap no more small cards; past the hard cap no more calls.
+    // Spend caps (worker/spend.ts). App-wide, since the ledger started (Sat Nov 7): at the cap every
+    // model call stops like the kill switch. The ledger still holds what the hackathon spent on Google
+    // Cloud, so the room left for Claude is this cap minus /api/health -> spend.usd. Per session: past
+    // the soft cap no more small cards; past the hard cap no more calls.
     "SPEND_CAP_USD": "40",
     "SESSION_SOFT_CAP_USD": "2.5",
     "SESSION_HARD_CAP_USD": "5"
@@ -46,9 +44,11 @@
     }
   ],
   "r2_buckets": [{ "binding": "UPLOADS", "bucket_name": "elyl-uploads" }],
+  // Workers AI (portraits). Runs on Cloudflare's network in local dev too, on this account.
+  "ai": { "binding": "AI" },
   // Retention (D-101, worker/privacy.ts): saved lives erased after 30 days, uploads/selfies after 7.
   "triggers": { "crons": ["17 7 * * *"] }
-  // Secrets (never in this file): GCP_API_KEY, ADMIN_PASSCODE, DATA_KEY (32 random bytes, base64:
+  // Secrets (never in this file): ANTHROPIC_API_KEY, ADMIN_PASSCODE, DATA_KEY (32 random bytes, base64:
   // encrypts uploads, their text and selfies, worker/crypto.ts)
   //   local: .dev.vars   remote: npx wrangler secret put <NAME>
 }

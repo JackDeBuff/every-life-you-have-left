@@ -1,11 +1,11 @@
 /**
- * LLM judge (gemini-4-argon) with a written rubric. It sees what the user would see: their words,
+ * LLM judge (claude-opus-5-5) with a written rubric. It sees what the user would see: their words,
  * the decision cards, the chosen life year by year (with causes and base rates), the branches,
  * the ending and one future-self reply. Scores 1-5 per criterion.
  */
 import { z } from "zod";
 import { getBaseRate } from "../../shared/baseRates";
-import { geminiSchema } from "../../shared/schema";
+import { modelSchema } from "../../shared/schema";
 import type { LlmPort, UsageEvent } from "../../worker/engine";
 import type { SessionResult } from "./session";
 
@@ -79,10 +79,10 @@ export function sessionDigest(r: SessionResult, startLine: string): string {
 export async function judgeSession(llm: LlmPort, r: SessionResult, startLine: string, onUsage: (u: UsageEvent) => void): Promise<Verdict | null> {
   try {
     const res = await llm.generateJSON<Verdict>({
-      model: "gemini-4-argon",
+      model: "claude-opus-5-5",
       system: RUBRIC,
       prompt: `${sessionDigest(r, startLine)}\n\nReturn the scores JSON.`,
-      schema: geminiSchema(Verdict),
+      schema: modelSchema(Verdict),
       thinkingLevel: "low",
       maxOutputTokens: 4000,
       timeoutMs: 120_000,

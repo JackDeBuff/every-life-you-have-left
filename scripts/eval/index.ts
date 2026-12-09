@@ -2,7 +2,7 @@
  * npm run eval — synthetic-persona evals for the engine (docs/EVAL.md).
  *
  *   npm run eval                                  all 8 personas x 3 heavy models, judged by argon
- *   npm run eval -- --models gemini-3.8-flash     one model
+ *   npm run eval -- --models claude-sonnet-5-5    one model
  *   npm run eval -- --personas maya-19-columbus   one persona (comma list ok)
  *   npm run eval -- --n 2 --budget 3 --no-judge   first 2 personas, $3 cap, no judge
  *   npm run eval -- --concurrency 4
@@ -28,7 +28,7 @@ const opt = (name: string) => {
 };
 const flag = (name: string) => args.includes(`--${name}`);
 
-const MODELS = (opt("models") ?? "gemini-3.8-flash,gemini-4-argon,openai/gpt-oss-120b-maas,gemini-3.5-flash-lite").split(",");
+const MODELS = (opt("models") ?? "claude-sonnet-5-5,claude-haiku-5-5").split(",");
 const budget = Number(opt("budget") ?? 8);
 const concurrency = Number(opt("concurrency") ?? 5);
 const judge = !flag("no-judge");
@@ -51,10 +51,10 @@ interface Row {
 }
 const rows: Row[] = [];
 const jobs = personas.flatMap((p) => MODELS.map((m) => ({ p, m })));
-console.log(`eval: ${personas.length} personas x ${MODELS.length} models = ${jobs.length} sessions; budget $${budget}; judge ${judge ? "gemini-4-argon" : "off"}`);
+console.log(`eval: ${personas.length} personas x ${MODELS.length} models = ${jobs.length} sessions; budget $${budget}; judge ${judge ? "claude-opus-5-5" : "off"}`);
 
 // projected per-session cost by model, updated as sessions finish
-const projected: Record<string, number> = { "gemini-3.8-flash": 0.35, "gemini-4-argon": 0.65, "openai/gpt-oss-120b-maas": 0.15, "gemini-3.5-flash-lite": 0.25, "gemini-3.8-flash+auto:gemini-3.5-flash-lite": 0.3 };
+const projected: Record<string, number> = { "claude-sonnet-5-5": 0.5, "claude-haiku-5-5": 0.1, "claude-sonnet-5-5+auto:claude-haiku-5-5": 0.4 } /* guesses until a Claude run is measured */;
 let running = 0;
 const projectedRunning = new Map<number, number>();
 

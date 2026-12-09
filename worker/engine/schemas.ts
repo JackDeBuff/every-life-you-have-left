@@ -1,6 +1,6 @@
 /**
  * What the models return (drafts). Code owns ids, years/ages, quotes, decisionIds and every
- * invariant; these schemas are sent as responseJsonSchema (via geminiSchema) and validated with
+ * invariant; these schemas are sent as responseJsonSchema (via modelSchema) and validated with
  * zod. Header fields come before big arrays (shared/schema.ts rules).
  */
 import { z } from "zod";

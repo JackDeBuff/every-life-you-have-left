@@ -27,14 +27,14 @@ let cache: { total: number; at: number } | null = null;
 let pending = 0;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** Per-call estimates for calls that don't report tokens to us (GCP Billing, Sat Nov 7). */
+/** Per-call estimates for calls that don't report tokens to us. */
 export const MEDIA_USD = {
-  /** gemini-3.1-flash-image: ~1,290 image tokens at $60/M. */
-  image: 0.08,
-  /** gemini-3.8-flash TTS: ~$18/M audio tokens; a 20-40 s line. */
-  tts: 0.02,
-  /** gemini-3.5-flash-lite audio in: tiny. */
-  transcribe: 0.002,
+  /**
+   * One Workers AI portrait (FLUX.2 klein, 512x512, sometimes with a reference image). ESTIMATE,
+   * rounded up on purpose: the real charge is in neurons on the Cloudflare bill, not on this ledger's
+   * provider. Check it against the Workers AI dashboard before trusting the total.
+   */
+  image: 0.01,
 } as const;
 
 export const capUsd = (env: SpendEnv) => {

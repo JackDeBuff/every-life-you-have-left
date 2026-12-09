@@ -3,7 +3,7 @@
  * invariants in shared/validate.ts. Exits 1 on any problem.
  */
 import { readdirSync, readFileSync } from "node:fs";
-import { DemoBundle, geminiSchema, Life, LifePlan, ProfileDraft } from "../shared/schema";
+import { DemoBundle, modelSchema, Life, LifePlan, ProfileDraft } from "../shared/schema";
 import { checkLife } from "../shared/validate";
 import { LIFE_KEYS } from "../shared/lives";
 
@@ -40,8 +40,8 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
 
 // The Gemini schemas must serialise (and stay reasonably small).
 for (const [name, s] of Object.entries({ Life, LifePlan, ProfileDraft })) {
-  const size = JSON.stringify(geminiSchema(s)).length;
-  console.log(`ok geminiSchema(${name}): ${size} bytes`);
+  const size = JSON.stringify(modelSchema(s)).length;
+  console.log(`ok modelSchema(${name}): ${size} bytes`);
 }
 
 process.exit(failed ? 1 : 0);

@@ -1,11 +1,8 @@
 /**
  * Server side of the SSE envelope (shared/schema.ts StreamEvent). Routes build a stream with
- * sseResponse(), and use pipeGemini() to turn a Gemini stream into `delta` events while keeping
- * the full text for the validator.
+ * sseResponse().
  */
 import { encodeSse, type StreamEvent } from "../shared/schema";
-import type { LifeKey } from "../shared/lives";
-import { textDeltas } from "./gemini";
 
 export type Send = (ev: StreamEvent) => void;
 
@@ -35,17 +32,4 @@ export function sseResponse(run: (send: Send, signal: AbortSignal) => Promise<vo
       "x-accel-buffering": "no",
     },
   });
-}
-
-/** Forward a Gemini SSE response as `delta` events; resolves with the full concatenated text. */
-export async function pipeGemini(res: Response, lifeKey: LifeKey | null, send: Send): Promise<{ text: string; finishReason?: string }> {
-  let text = "";
-  let finishReason: string | undefined;
-  for await (const d of textDeltas(res)) {
-    if (d.finishReason) finishReason = d.finishReason;
-    if (!d.text) continue;
-    text += d.text;
-    send({ type: "delta", lifeKey, text: d.text });
-  }
-  return { text, finishReason };
 }

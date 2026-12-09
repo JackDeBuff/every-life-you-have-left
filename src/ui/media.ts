@@ -3,15 +3,20 @@
  *  - portraits: /api/portrait "now" (selfie or the picked look), then the aged bands 35/50/70 in
  *    the background; they arrive in state.portraits through the agent and the Portrait swaps in
  *    the band for the current age
- *  - read aloud: Gemini TTS (/api/tts, voice "future"), browser speech as the fallback
+ *  - read aloud: /api/tts (voice "future"), browser speech as the fallback. Off for now:
+ *    shared/features.ts VOICE_ENABLED hides the buttons and skips the warm-up call
  * Uploads go through the live store's addDocument (/api/upload), transcription through HoldToTalk.
  */
+import { VOICE_ENABLED } from "../../shared/features";
 import type { Appearance } from "../../shared/sim";
 import { makePortrait, speak } from "../lib/agent-client";
 import { duckMusic } from "./music";
 
-/** Downscale a selfie to a JPEG data URL (keeps the upload small and strips metadata). */
-export async function fileToJpegDataUrl(file: File, max = 768): Promise<string> {
+/**
+ * Downscale a selfie to a JPEG data URL (keeps the upload small and strips metadata). 512 is the
+ * largest reference image the portrait model takes (worker/llm.ts generateImage).
+ */
+export async function fileToJpegDataUrl(file: File, max = 512): Promise<string> {
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
@@ -56,7 +61,7 @@ export function startPortraits(p: { sessionId: string; age: number; endAge: numb
 const warmed = new Set<string>();
 /** Ask the server to render (and cache in R2) a reading ahead of the click. Fire and forget. */
 export function warmVoice(text: string, sessionId?: string) {
-  if (!text || warmed.has(text)) return;
+  if (!VOICE_ENABLED || !text || warmed.has(text)) return;
   warmed.add(text);
   void fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, voice: "future", sessionId }) })
     .then((r) => r.arrayBuffer())

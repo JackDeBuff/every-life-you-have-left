@@ -1,18 +1,22 @@
 /**
  * The engine's thin LLM port. The engine depends only on this interface, so it runs in the
- * Worker (wired to Foundation's worker/llm.ts at integration) and in node scripts (the direct
- * fetch implementation below). Names match worker/llm.ts: generateJSON / streamText /
- * chatCompletionsOpenAI.
+ * Worker and in node scripts (evals) with the same implementation: Claude through the official
+ * Anthropic SDK (`@anthropic-ai/sdk`), key in ANTHROPIC_API_KEY.
  *
- * Endpoints (docs/AGENTS.md, research/04 §3.4):
- *   Gemini   https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/publishers/google/models/{model}:generateContent
- *            ...:streamGenerateContent?alt=sse            header x-goog-api-key
- *   gpt-oss  https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi/chat/completions
- *            model "openai/gpt-oss-120b-maas"              header x-goog-api-key
+ * What differs from the Gemini port this replaced (Dec 2026):
+ *   - JSON: `output_config.format` (structured outputs) with a schema from shared/schema.ts
+ *     modelSchema(). If the API rejects a schema (400), the same call is retried once with the
+ *     schema written into the system prompt instead, and that schema skips straight to it next time.
+ *   - Thinking: no thinking budget and no temperature on these models. `thinkingLevel` maps to
+ *     `output_config.effort`. Haiku with no level runs with thinking off (the fast path); Sonnet
+ *     always thinks, so its floor is effort "low". Thinking counts toward max_tokens, so thinking
+ *     calls get head-room on top of the caller's maxOutputTokens.
+ *   - Caching: the system prompt (a constant per call type) is marked for prompt caching.
+ *   - Search: Claude's own web search tool replaces Google Search grounding.
  *
  * Never log keys or request bodies (personal data).
  */
-import { createParser } from "eventsource-parser";
+import Anthropic from "@anthropic-ai/sdk";
 
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high";
 
@@ -23,16 +27,21 @@ export interface LlmTurn {
 
 export interface LlmUsage {
   model: string;
+  /** Every prompt token: uncached + cache reads + cache writes. */
   inputTokens: number;
+  /** Visible output tokens (thinking excluded; see thoughtTokens). */
   outputTokens: number;
+  /** Thinking tokens (billed as output). */
   thoughtTokens: number;
-  /** Prompt tokens served from Gemini's implicit context cache (usageMetadata.cachedContentTokenCount); part of inputTokens. */
+  /** Prompt tokens read from the prompt cache (billed at a discount); part of inputTokens. */
   cachedTokens?: number;
+  /** Prompt tokens written to the prompt cache (billed at a premium); part of inputTokens. */
+  cacheWriteTokens?: number;
   /** Wall time of the whole call. */
   ms: number;
-  /** Streaming only: time to the first non-thought text. */
+  /** Streaming only: time to the first text. */
   firstTokenMs?: number;
-  /** Google Search grounding: web queries the model ran (billed per query, pricing.ts). */
+  /** Web searches the model ran (billed per search, pricing.ts). */
   searchQueries?: number;
 }
 
@@ -43,7 +52,7 @@ export interface GenerateJSONRequest {
   prompt: string;
   /** Earlier turns, oldest first. */
   history?: LlmTurn[];
-  /** JSON Schema (shared/schema.ts geminiSchema()). */
+  /** JSON Schema (shared/schema.ts modelSchema()). */
   schema: Record<string, unknown>;
   thinkingLevel?: ThinkingLevel;
   maxOutputTokens?: number;
@@ -70,35 +79,7 @@ export interface StreamChunk {
   finishReason?: string;
 }
 
-export interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
-
-export interface ChatCompletionsRequest {
-  model: string;
-  messages: ChatMessage[];
-  /** JSON Schema for response_format json_schema; falls back to json_object if rejected. */
-  jsonSchema?: Record<string, unknown>;
-  maxTokens?: number;
-  reasoningEffort?: "low" | "medium" | "high";
-  timeoutMs?: number;
-  signal?: AbortSignal;
-  /** Stream deltas (text only) as they arrive; the promise still resolves with the full text. */
-  onDelta?: (text: string) => void;
-}
-
-export interface ChatCompletionsResult {
-  text: string;
-  usage: LlmUsage;
-  finishReason?: string;
-}
-
-/**
- * One generateContent call with the Google Search tool (tools: [{ googleSearch: {} }]). Checked on
- * Sat Nov 7: it combines with responseJsonSchema on gemini-3.5-flash-lite (~3 s, ~4 queries) and on
- * gemini-3.8-flash (~39 s: too slow for the start).
- */
+/** One call with Claude's web search tool. The answer is JSON asked for in the prompt (see groundedText). */
 export interface GroundedRequest {
   model: string;
   system?: string;
@@ -113,7 +94,7 @@ export interface GroundedRequest {
 export interface GroundedResult {
   text: string;
   usage: LlmUsage;
-  /** The web queries the model ran and the sites it used (titles/domains only). */
+  /** The web queries the model ran and the sites it used (titles only). */
   queries: string[];
   sources: string[];
 }
@@ -121,8 +102,7 @@ export interface GroundedResult {
 export interface LlmPort {
   generateJSON<T = unknown>(req: GenerateJSONRequest): Promise<GenerateJSONResult<T>>;
   streamText(req: StreamTextRequest): AsyncIterable<StreamChunk>;
-  chatCompletionsOpenAI(req: ChatCompletionsRequest): Promise<ChatCompletionsResult>;
-  /** Optional: Gemini with Google Search grounding (createFetchLlm has it; mocks may not). */
+  /** Optional: an answer checked against the web (createClaudeLlm has it; mocks may not). */
   groundedText?(req: GroundedRequest): Promise<GroundedResult>;
 }
 
@@ -138,298 +118,228 @@ export class LlmError extends Error {
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Direct fetch implementation (node scripts + usable in the Worker as-is)
-// ---------------------------------------------------------------------------------------------
-
-export interface FetchLlmConfig {
-  apiKey: string;
-  project: string;
-  location?: string;
-  /** Retries per call on 408/429/5xx/timeouts before the first byte. Default 2 (3 tries). */
-  retries?: number;
-  fetchImpl?: typeof fetch;
-}
-
-interface GeminiPart {
-  text?: string;
-  thought?: boolean;
-}
-interface GeminiResponse {
-  candidates?: {
-    content?: { parts?: GeminiPart[] };
-    finishReason?: string;
-    groundingMetadata?: { webSearchQueries?: string[]; groundingChunks?: { web?: { title?: string; uri?: string } }[] };
-  }[];
-  usageMetadata?: {
-    promptTokenCount?: number;
-    candidatesTokenCount?: number;
-    thoughtsTokenCount?: number;
-    totalTokenCount?: number;
-    cachedContentTokenCount?: number;
-  };
-  promptFeedback?: { blockReason?: string };
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const retryable = (s: number) => s === 408 || s === 429 || s >= 500;
-const partsText = (r: GeminiResponse) =>
-  (r.candidates?.[0]?.content?.parts ?? [])
-    .filter((p) => p.text && !p.thought)
-    .map((p) => p.text)
-    .join("");
-
-/** Strip ```json fences and leading prose some models add despite JSON mode. */
+/**
+ * Pull the JSON out of a reply: code fences and any prose around the object are dropped (a
+ * search-backed answer can open with a sentence and close with a source note).
+ */
 export function extractJsonText(text: string): string {
   const t = text.trim();
   const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fence) return fence[1]!.trim();
   const first = t.search(/[[{]/);
-  return first > 0 ? t.slice(first) : t;
+  if (first < 0) return t;
+  const last = Math.max(t.lastIndexOf("}"), t.lastIndexOf("]"));
+  return last > first ? t.slice(first, last + 1) : t.slice(first);
 }
 
-export function createFetchLlm(cfg: FetchLlmConfig): LlmPort {
-  const f = cfg.fetchImpl ?? fetch;
-  const location = cfg.location || "global";
-  const host = location === "global" ? "aiplatform.googleapis.com" : `${location}-aiplatform.googleapis.com`;
-  const base = `https://${host}/v1/projects/${cfg.project}/locations/${location}`;
-  const tries = (cfg.retries ?? 2) + 1;
+/** The schema written into the system prompt, for calls that can't use structured outputs. */
+export const jsonInstruction = (system: string | undefined, schema: Record<string, unknown> | undefined) =>
+  schema
+    ? `${system ?? ""}\n\nReply with one JSON object only (no prose, no code fences), matching this JSON Schema:\n${JSON.stringify(schema)}`.trim()
+    : system;
 
-  const geminiUrl = (model: string, stream: boolean) =>
-    `${base}/publishers/google/models/${model}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`;
+// ---------------------------------------------------------------------------------------------
+// Request shaping (exported for the free checks in scripts/qa)
+// ---------------------------------------------------------------------------------------------
 
-  function geminiBody(req: StreamTextRequest): Record<string, unknown> {
-    const contents = [
-      ...(req.history ?? []).map((t) => ({ role: t.role === "assistant" ? "model" : "user", parts: [{ text: t.text }] })),
-      { role: "user", parts: [{ text: req.prompt }] },
-    ];
-    const generationConfig: Record<string, unknown> = {};
-    if (req.schema) {
-      generationConfig.responseMimeType = "application/json";
-      generationConfig.responseJsonSchema = req.schema;
-    }
-    if (req.thinkingLevel) generationConfig.thinkingConfig = { thinkingLevel: req.thinkingLevel };
-    if (req.maxOutputTokens) generationConfig.maxOutputTokens = req.maxOutputTokens;
-    return {
-      ...(req.system ? { systemInstruction: { parts: [{ text: req.system }] } } : {}),
-      contents,
-      generationConfig,
-    };
-  }
+const DEFAULT_MAX_TOKENS = 16_000;
+type Effort = "low" | "medium" | "high";
 
-  /** POST with retries before the first byte. Returns an OK response. */
-  async function post(url: string, body: string, model: string, timeoutMs: number, signal?: AbortSignal) {
-    let last: LlmError | null = null;
-    for (let attempt = 0; attempt < tries; attempt++) {
-      if (signal?.aborted) throw new LlmError("aborted", 499, model, false);
-      const ac = new AbortController();
-      const onAbort = () => ac.abort();
-      signal?.addEventListener("abort", onAbort, { once: true });
-      const timer = setTimeout(() => ac.abort(), timeoutMs);
-      try {
-        const res = await f(url, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-goog-api-key": cfg.apiKey },
-          body,
-          signal: ac.signal,
-        });
-        clearTimeout(timer);
-        if (res.ok) return { res, done: () => signal?.removeEventListener("abort", onAbort) };
-        const detail = (await res.text()).slice(0, 300);
-        signal?.removeEventListener("abort", onAbort);
-        last = new LlmError(`${model} ${res.status}: ${detail}`, res.status, model, retryable(res.status));
-        if (!last.retryable) throw last;
-      } catch (e) {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
-        if (e instanceof LlmError && !e.retryable) throw e;
-        if (signal?.aborted) throw new LlmError("aborted", 499, model, false);
-        if (!(e instanceof LlmError)) last = new LlmError(`${model}: ${e instanceof Error ? e.message : String(e)}`, 504, model, true);
-      }
-      await sleep(500 * 2 ** attempt + Math.random() * 300);
-    }
-    throw last ?? new LlmError("request failed", 500, model, false);
-  }
+/**
+ * How a model thinks for a given level.
+ *   Haiku, no level or "minimal": thinking off, no extra tokens (small cards, branches, folds).
+ *   Haiku with a level: adaptive thinking at that effort.
+ *   Sonnet / Opus: thinking can't be turned off; "minimal" and no level mean effort "low".
+ * `pad` is the head-room added to max_tokens, since thinking is counted against it.
+ */
+export function reasoningFor(model: string, level: ThinkingLevel | undefined): { thinking?: { type: "disabled" }; effort?: Effort; pad: number } {
+  const quiet = level === undefined || level === "minimal";
+  if (/haiku/.test(model)) return quiet ? { thinking: { type: "disabled" }, pad: 0 } : { effort: level, pad: 2000 };
+  return { effort: quiet ? "low" : level, pad: 4000 };
+}
 
-  const usageOf = (model: string, u: GeminiResponse["usageMetadata"], ms: number, firstTokenMs?: number): LlmUsage => ({
+/** Claude needs a user turn first and no empty text blocks. */
+export function messagesFor(history: LlmTurn[] | undefined, prompt: string): { role: "user" | "assistant"; content: string }[] {
+  const turns = (history ?? []).filter((t) => t.text.trim()).map((t) => ({ role: t.role, content: t.text }));
+  if (turns[0]?.role === "assistant") turns.unshift({ role: "user", content: "(The conversation so far.)" });
+  turns.push({ role: "user", content: prompt.trim() ? prompt : "(continue)" });
+  return turns;
+}
+
+export function buildParams(req: StreamTextRequest, mode: "format" | "prompt"): Anthropic.MessageCreateParamsNonStreaming {
+  const r = reasoningFor(req.model, req.thinkingLevel);
+  const system = mode === "prompt" ? jsonInstruction(req.system, req.schema) : req.system;
+  const output_config: Anthropic.OutputConfig = {};
+  if (r.effort) output_config.effort = r.effort;
+  if (req.schema && mode === "format") output_config.format = { type: "json_schema", schema: req.schema };
+  return {
+    model: req.model,
+    max_tokens: (req.maxOutputTokens ?? DEFAULT_MAX_TOKENS) + r.pad,
+    // The system prompt is a constant per call type: cache it (reads bill at a tenth).
+    ...(system ? { system: [{ type: "text" as const, text: system, cache_control: { type: "ephemeral" as const } }] } : {}),
+    messages: messagesFor(req.history, req.prompt),
+    ...(r.thinking ? { thinking: r.thinking } : {}),
+    ...(Object.keys(output_config).length ? { output_config } : {}),
+  };
+}
+
+export function usageFrom(model: string, u: Anthropic.Usage | undefined, ms: number, firstTokenMs?: number): LlmUsage {
+  const read = u?.cache_read_input_tokens ?? 0;
+  const write = u?.cache_creation_input_tokens ?? 0;
+  const out = u?.output_tokens ?? 0;
+  const thought = Math.min(out, (u as { output_tokens_details?: { thinking_tokens?: number | null } | null } | undefined)?.output_tokens_details?.thinking_tokens ?? 0);
+  const searches = u?.server_tool_use?.web_search_requests ?? 0;
+  return {
     model,
-    inputTokens: u?.promptTokenCount ?? 0,
-    outputTokens: u?.candidatesTokenCount ?? 0,
-    thoughtTokens: u?.thoughtsTokenCount ?? 0,
-    ...(u?.cachedContentTokenCount ? { cachedTokens: u.cachedContentTokenCount } : {}),
+    inputTokens: (u?.input_tokens ?? 0) + read + write,
+    outputTokens: out - thought,
+    thoughtTokens: thought,
+    ...(read ? { cachedTokens: read } : {}),
+    ...(write ? { cacheWriteTokens: write } : {}),
     ms,
     ...(firstTokenMs !== undefined ? { firstTokenMs } : {}),
-  });
+    ...(searches ? { searchQueries: searches } : {}),
+  };
+}
+
+const retryable = (s: number) => s === 408 || s === 409 || s === 429 || s >= 500;
+
+/** SDK errors as LlmError. Our own errors (LlmError, the kill switch) pass through untouched. */
+export function toLlmError(e: unknown, model: string, signal?: AbortSignal): unknown {
+  if (e instanceof LlmError) return e;
+  if (signal?.aborted || e instanceof Anthropic.APIUserAbortError) return new LlmError("aborted", 499, model, false);
+  if (e instanceof Anthropic.APIConnectionError) return new LlmError(`${model}: ${e.message}`, 504, model, true);
+  if (e instanceof Anthropic.APIError) {
+    const status = typeof e.status === "number" ? e.status : 500;
+    // The message is the API's own error text (not the user's data), kept short.
+    return new LlmError(`${model} ${status}: ${String(e.message).slice(0, 300)}`, status, model, retryable(status));
+  }
+  return e;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Claude implementation
+// ---------------------------------------------------------------------------------------------
+
+export interface ClaudeLlmConfig {
+  apiKey: string;
+  /** Retries per call on 408/409/429/5xx and connection errors, before the first byte. Default 2. */
+  retries?: number;
+  /**
+   * Runs before every request; throw to block it (the kill switch and the spend caps do, with
+   * GenerationDisabledError). It runs outside the SDK so the error reaches the caller as thrown.
+   */
+  guard?: () => void | Promise<void>;
+  fetchImpl?: typeof fetch;
+}
+
+/** Web searches one grounded call may run (each is billed). */
+const MAX_SEARCHES = 3;
+
+export function createClaudeLlm(cfg: ClaudeLlmConfig): LlmPort {
+  const client = new Anthropic({ apiKey: cfg.apiKey, maxRetries: cfg.retries ?? 2, ...(cfg.fetchImpl ? { fetch: cfg.fetchImpl } : {}) });
+  /** Schemas the API refused as structured output: these go straight to the prompt form. */
+  const refused = new Set<string>();
+
+  async function* streamText(req: StreamTextRequest): AsyncGenerator<StreamChunk> {
+    const t0 = Date.now();
+    const key = req.schema ? JSON.stringify(req.schema) : "";
+    const modes: ("format" | "prompt")[] = req.schema && !refused.has(key) ? ["format", "prompt"] : [req.schema ? "prompt" : "format"];
+    for (const mode of modes) {
+      await cfg.guard?.();
+      if (req.signal?.aborted) throw new LlmError("aborted", 499, req.model, false);
+      const stream = client.messages.stream(buildParams(req, mode), { signal: req.signal, timeout: req.timeoutMs ?? 30_000 });
+      let firstTokenMs: number | undefined;
+      let sent = false;
+      try {
+        for await (const ev of stream) {
+          if (ev.type !== "content_block_delta" || ev.delta.type !== "text_delta" || !ev.delta.text) continue;
+          firstTokenMs ??= Date.now() - t0;
+          sent = true;
+          yield { text: ev.delta.text };
+        }
+        const final = await stream.finalMessage();
+        if (mode === "prompt" && req.schema && modes.length > 1) refused.add(key); // the prompt form worked where the format didn't
+        yield { text: "", usage: usageFrom(req.model, final.usage, Date.now() - t0, firstTokenMs), finishReason: final.stop_reason ?? undefined };
+        return;
+      } catch (e) {
+        // A 400 before any text, with a schema in the request: most likely the schema. Try the prompt form once.
+        const schemaRefused = e instanceof Anthropic.BadRequestError && !sent && mode === "format" && modes.length > 1;
+        if (!schemaRefused) throw toLlmError(e, req.model, req.signal);
+      } finally {
+        stream.abort(); // a consumer that stops early (a lost hedge) stops the upstream spend
+      }
+    }
+  }
 
   async function generateJSON<T>(req: GenerateJSONRequest): Promise<GenerateJSONResult<T>> {
-    const t0 = Date.now();
-    const { res, done } = await post(geminiUrl(req.model, false), JSON.stringify(geminiBody(req)), req.model, req.timeoutMs ?? 60_000, req.signal);
+    // Collected over the stream (no long silent request); timeoutMs covers the whole answer here.
+    const ac = new AbortController();
+    const onAbort = () => ac.abort();
+    req.signal?.addEventListener("abort", onAbort, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ac.abort();
+    }, req.timeoutMs ?? 60_000);
     try {
-      const data = (await res.json()) as GeminiResponse;
-      const text = partsText(data);
-      const finishReason = data.candidates?.[0]?.finishReason ?? data.promptFeedback?.blockReason;
+      let text = "";
+      let usage: LlmUsage | undefined;
+      let finishReason: string | undefined;
+      for await (const c of streamText({ ...req, signal: ac.signal, timeoutMs: Math.min(req.timeoutMs ?? 60_000, 30_000) })) {
+        text += c.text;
+        if (c.usage) usage = c.usage;
+        if (c.finishReason) finishReason = c.finishReason;
+      }
       let json: T;
       try {
         json = JSON.parse(extractJsonText(text)) as T;
       } catch {
         throw new LlmError(`${req.model}: response was not valid JSON (finish ${finishReason ?? "?"})`, 502, req.model, true);
       }
-      return { json, text, usage: usageOf(req.model, data.usageMetadata, Date.now() - t0), finishReason };
-    } finally {
-      done();
-    }
-  }
-
-  async function* streamText(req: StreamTextRequest): AsyncGenerator<StreamChunk> {
-    const t0 = Date.now();
-    const { res, done } = await post(geminiUrl(req.model, true), JSON.stringify(geminiBody(req)), req.model, req.timeoutMs ?? 30_000, req.signal);
-    if (!res.body) {
-      done();
-      return;
-    }
-    const queue: GeminiResponse[] = [];
-    const parser = createParser({
-      onEvent(ev) {
-        if (!ev.data || ev.data === "[DONE]") return;
-        try {
-          queue.push(JSON.parse(ev.data) as GeminiResponse);
-        } catch {
-          /* keep-alive or malformed frame */
-        }
-      },
-    });
-    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-    let lastUsage: GeminiResponse["usageMetadata"];
-    let finishReason: string | undefined;
-    let firstTokenMs: number | undefined;
-    try {
-      for (;;) {
-        const { value, done: end } = await reader.read();
-        if (end) break;
-        parser.feed(value);
-        while (queue.length) {
-          const chunk = queue.shift()!;
-          if (chunk.usageMetadata) lastUsage = chunk.usageMetadata;
-          finishReason = chunk.candidates?.[0]?.finishReason ?? finishReason;
-          const text = partsText(chunk);
-          if (text) {
-            firstTokenMs ??= Date.now() - t0;
-            yield { text };
-          }
-        }
-      }
-    } finally {
-      reader.releaseLock();
-      done();
-    }
-    yield { text: "", usage: usageOf(req.model, lastUsage, Date.now() - t0, firstTokenMs), finishReason };
-  }
-
-  async function chatCompletionsOpenAI(req: ChatCompletionsRequest): Promise<ChatCompletionsResult> {
-    const t0 = Date.now();
-    const url = `${base}/endpoints/openapi/chat/completions`;
-    const stream = Boolean(req.onDelta);
-    const mk = (format: "schema" | "object" | "none") => {
-      const body: Record<string, unknown> = { model: req.model, messages: req.messages, stream };
-      if (req.maxTokens) body.max_tokens = req.maxTokens;
-      if (req.reasoningEffort) body.reasoning_effort = req.reasoningEffort;
-      if (stream) body.stream_options = { include_usage: true };
-      if (req.jsonSchema && format === "schema")
-        body.response_format = { type: "json_schema", json_schema: { name: "out", schema: req.jsonSchema, strict: false } };
-      else if (req.jsonSchema && format === "object") body.response_format = { type: "json_object" };
-      return JSON.stringify(body);
-    };
-    let resp: Awaited<ReturnType<typeof post>>;
-    try {
-      resp = await post(url, mk("schema"), req.model, req.timeoutMs ?? 90_000, req.signal);
+      return { json, text, usage: usage ?? usageFrom(req.model, undefined, 0), finishReason };
     } catch (e) {
-      if (!(e instanceof LlmError) || e.status !== 400 || !req.jsonSchema) throw e;
-      resp = await post(url, mk("object"), req.model, req.timeoutMs ?? 90_000, req.signal);
-    }
-    const { res, done } = resp;
-    try {
-      type OaUsage = { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
-      const toUsage = (u: OaUsage | undefined, firstTokenMs?: number): LlmUsage => {
-        const reasoning = u?.completion_tokens_details?.reasoning_tokens ?? 0;
-        return {
-          model: req.model,
-          inputTokens: u?.prompt_tokens ?? 0,
-          outputTokens: Math.max(0, (u?.completion_tokens ?? 0) - reasoning),
-          thoughtTokens: reasoning,
-          ms: Date.now() - t0,
-          ...(firstTokenMs !== undefined ? { firstTokenMs } : {}),
-        };
-      };
-      if (!stream) {
-        const data = (await res.json()) as {
-          choices?: { message?: { content?: string | null }; finish_reason?: string }[];
-          usage?: OaUsage;
-        };
-        return {
-          text: data.choices?.[0]?.message?.content ?? "",
-          usage: toUsage(data.usage),
-          finishReason: data.choices?.[0]?.finish_reason,
-        };
-      }
-      let text = "";
-      let usage: OaUsage | undefined;
-      let finishReason: string | undefined;
-      let firstTokenMs: number | undefined;
-      const parser = createParser({
-        onEvent(ev) {
-          if (!ev.data || ev.data === "[DONE]") return;
-          try {
-            const c = JSON.parse(ev.data) as {
-              choices?: { delta?: { content?: string | null }; finish_reason?: string | null }[];
-              usage?: OaUsage;
-            };
-            if (c.usage) usage = c.usage;
-            const d = c.choices?.[0]?.delta?.content;
-            if (c.choices?.[0]?.finish_reason) finishReason = c.choices[0].finish_reason ?? undefined;
-            if (d) {
-              firstTokenMs ??= Date.now() - t0;
-              text += d;
-              req.onDelta?.(d);
-            }
-          } catch {
-            /* ignore */
-          }
-        },
-      });
-      const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
-      try {
-        for (;;) {
-          const { value, done: end } = await reader.read();
-          if (end) break;
-          parser.feed(value);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      return { text, usage: toUsage(usage, firstTokenMs), finishReason };
+      if (timedOut && !req.signal?.aborted) throw new LlmError(`${req.model}: timeout`, 504, req.model, true);
+      throw e;
     } finally {
-      done();
+      clearTimeout(timer);
+      req.signal?.removeEventListener("abort", onAbort);
     }
   }
 
+  /**
+   * One answer with Claude's web search tool. Search results carry citations, which structured
+   * outputs don't allow, so the schema goes into the system prompt and the caller parses the text
+   * (extractJsonText). Only the text after the last search counts as the answer.
+   */
   async function groundedText(req: GroundedRequest): Promise<GroundedResult> {
     const t0 = Date.now();
-    const body = geminiBody({ model: req.model, system: req.system, prompt: req.prompt, schema: req.schema, maxOutputTokens: req.maxOutputTokens });
-    body.tools = [{ googleSearch: {} }];
-    const { res, done } = await post(geminiUrl(req.model, false), JSON.stringify(body), req.model, req.timeoutMs ?? 8000, req.signal);
+    await cfg.guard?.();
+    const params = buildParams({ model: req.model, system: req.system, prompt: req.prompt, schema: req.schema, maxOutputTokens: req.maxOutputTokens }, "prompt");
     try {
-      const data = (await res.json()) as GeminiResponse;
-      const gm = data.candidates?.[0]?.groundingMetadata;
-      const queries = gm?.webSearchQueries ?? [];
-      const sources = (gm?.groundingChunks ?? []).map((c) => c.web?.title ?? "").filter(Boolean);
-      return { text: partsText(data), usage: { ...usageOf(req.model, data.usageMetadata, Date.now() - t0), searchQueries: queries.length }, queries, sources };
-    } finally {
-      done();
+      const res = await client.messages.create(
+        { ...params, tools: [{ type: "web_search_20250305", name: "web_search", max_uses: MAX_SEARCHES }] },
+        { signal: req.signal, timeout: req.timeoutMs ?? 20_000, maxRetries: 0 }, // never retried: each try bills its searches
+      );
+      const queries: string[] = [];
+      const sources: string[] = [];
+      let text = "";
+      for (const b of res.content) {
+        if (b.type === "server_tool_use") {
+          const q = (b.input as { query?: unknown } | null)?.query;
+          if (typeof q === "string" && q) queries.push(q);
+          text = "";
+        } else if (b.type === "web_search_tool_result") {
+          if (Array.isArray(b.content)) for (const r of b.content) if (r.type === "web_search_result" && r.title) sources.push(r.title);
+          text = "";
+        } else if (b.type === "text") text += b.text;
+      }
+      const usage = usageFrom(req.model, res.usage, Date.now() - t0);
+      return { text, usage: { ...usage, searchQueries: usage.searchQueries ?? queries.length }, queries, sources };
+    } catch (e) {
+      throw toLlmError(e, req.model, req.signal);
     }
   }
 
-  return { generateJSON, streamText, chatCompletionsOpenAI, groundedText };
+  return { generateJSON, streamText, groundedText };
 }
-
-/** True for models served by the OpenAI-compatible endpoint (gpt-oss). */
-export const isOpenAIModel = (model: string) => model.startsWith("openai/");

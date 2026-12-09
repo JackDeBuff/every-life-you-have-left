@@ -18,6 +18,7 @@ import { PEOPLE_MODEL_CASES } from "./qa/people-cases";
 import { KIDS_CASES, MONEY_GUARD_CASES, PACE_CASES, STALE_CASES } from "./qa/engine-cases";
 import { FOCUS_CASES, groundAsync, SHOCK_CASES } from "./qa/content-cases";
 import { COST_CASES } from "./qa/cost-cases";
+import { CLAUDE_CASES, claudeAsync } from "./qa/claude-cases";
 
 let failed = 0;
 const ok = (name: string, pass: boolean, detail = "") => {
@@ -61,6 +62,7 @@ for (const [title, cases] of [
   ["11. Life shocks: rare, once each, never repeated", SHOCK_CASES],
   ["12. Card focus and reading their words", FOCUS_CASES],
   ["13. /admin cost at the real prices (old-rate sessions)", COST_CASES],
+  ["14. Claude requests and prices", CLAUDE_CASES],
 ] as const) {
   console.log(`\n${title}`);
   for (const c of cases) {
@@ -71,6 +73,9 @@ for (const [title, cases] of [
 
 console.log("\n8. Grounded lookup (fails silently)");
 for (const r of await groundAsync()) ok(r.name, r.pass, r.detail);
+
+console.log("\n15. The Claude port against a fake API");
+for (const r of await claudeAsync()) ok(r.name, r.pass, r.detail);
 
 const live = process.argv.indexOf("--live");
 if (live >= 0) {

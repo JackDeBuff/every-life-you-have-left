@@ -4,7 +4,7 @@
  * interludes and settings → ending → one future-self reply. Records latency, validity and cost.
  */
 import { z } from "zod";
-import { endAgeFor, geminiSchema } from "../../shared/schema";
+import { endAgeFor, modelSchema } from "../../shared/schema";
 import type { Branch, Decision, DecisionAnswer, SessionState, SimYear } from "../../shared/sim";
 import type { Ending, InterludeCut } from "../../shared/engine";
 import { createEngine, provisionalProfile, type LlmPort, type UsageEvent, type YearMetric } from "../../worker/engine";
@@ -62,10 +62,10 @@ const SimAnswer = z.object({ optionId: z.string(), text: z.string() });
 /** The user simulator: picks a persona-consistent option and writes a sentence in their voice. */
 async function simulateAnswer(llm: LlmPort, persona: Persona, d: Decision, onUsage: (u: UsageEvent) => void): Promise<{ optionId: string; text: string }> {
   const r = await llm.generateJSON<{ optionId: string; text: string }>({
-    model: "gemini-3.5-flash-lite",
+    model: "claude-haiku-5-5",
     system: `You role-play a real person answering a decision card in a life-simulation app. Stay true to who they are. Pick the option this person would most plausibly pick (not always the safe or the bold one; be realistic), and write 1-2 sentences in their own voice saying what they'd really do, often with a condition or a feeling. Never mention being simulated.`,
     prompt: `WHO YOU ARE (hidden truth)\n${persona.truth}\nYour voice: ${persona.voice}\nWhat you told the app at the start: "${persona.input.line}"\n\nTHE CARD (${d.year}, you are ${d.age})\n${d.prompt}\nWhy it's asking: ${d.whyAsking}\nOptions:\n${d.options.map((o) => `${o.id}: ${o.label}${o.hint ? ` (${o.hint})` : ""}`).join("\n")}\n\nReturn {"optionId": "a"|"b"|"c"|"d", "text": "..."}.`,
-    schema: geminiSchema(SimAnswer),
+    schema: modelSchema(SimAnswer),
     maxOutputTokens: 400,
   });
   onUsage({ ...r.usage, purpose: "simulator", hedged: false });
@@ -107,7 +107,7 @@ export async function runSession(llm: LlmPort, persona: Persona, heavy: string, 
     usages.push(u);
     ledger.add(u);
   };
-  // fallback off: each arm is judged on its own reliability (production keeps gemini-3.6-flash)
+  // fallback off: each arm is judged on its own reliability (production falls back to the fast model)
   // "<heavy>+auto:<model>" = hybrid arm: Auto-mode years by <model>, fork years + everything else by <heavy>
   const [heavyModel, autoYears] = heavy.split("+auto:") as [string, string | undefined];
   const engine = createEngine({

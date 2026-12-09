@@ -2,7 +2,7 @@
 import { nodeLlm } from "./env";
 
 const llm = nodeLlm();
-const model = process.argv[2] ?? "gemini-3.8-flash";
+const model = process.argv[2] ?? "claude-sonnet-5-5";
 for (let i = 0; i < 3; i++) {
   const t0 = Date.now();
   let first = 0;
@@ -11,7 +11,7 @@ for (let i = 0; i < 3; i++) {
     for await (const c of llm.streamText({
       model,
       prompt: "Write 12 short numbered lines about rivers.",
-      thinkingLevel: model.includes("lite") ? undefined : "low",
+      thinkingLevel: model.includes("haiku") ? undefined : "low",
       timeoutMs: 12_000,
     })) {
       if (c.text && !first) first = Date.now() - t0;

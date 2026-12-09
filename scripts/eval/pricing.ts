@@ -1,6 +1,6 @@
 /**
  * Token prices (USD per 1M tokens, research/04 §1, Agent Platform standard tier, ≤200K prompt).
- * Thinking tokens bill as output. gpt-oss-120b MaaS price is our estimate (not in research/04).
+ * Thinking tokens bill as output.
  */
 import type { UsageEvent } from "../../worker/engine";
 import { costOf } from "../../worker/engine/pricing";

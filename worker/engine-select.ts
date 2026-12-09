@@ -3,11 +3,11 @@
  *   ENGINE=mock                 → worker/engine-mock.ts (no LLM)
  *   ENGINE=real (default)       → worker/engine/index.ts (Engine agent's code), if it exists and loads
  *   GENERATION_ENABLED="false"  → mock, always (D-032 kill switch)
- *   no GCP_API_KEY              → mock
+ *   no ANTHROPIC_API_KEY        → mock
  *
  * The real module is found with import.meta.glob, so a missing worker/engine/index.ts can't break
  * the build: the glob is just empty. worker/engine/index.ts exports
- *   createEngine({ llm: createFetchLlm({ apiKey, project, location }) }): Engine
+ *   createEngine({ llm: createClaudeLlm({ apiKey, guard }) }): Engine
  *   provisionalProfile(input): Profile   (code-only, lets the first card render before the profile)
  * Older shapes (createEngine(env), `engine`, default) still load.
  */
@@ -18,14 +18,14 @@ import { createMockEngine } from "./engine-mock";
 import type { SmallDecisionKit } from "./engine/smalls";
 import type { WarmupPort } from "./engine/warmup";
 import type { YearMetric } from "./engine/years";
-import { bindLlm, generationEnabled, GenerationDisabledError, type LlmEnv } from "./llm";
+import { bindLlm, DEFAULT_FAST, generationEnabled, GenerationDisabledError, type LlmEnv } from "./llm";
 import { overCap } from "./spend";
 
 export type EngineKind = "mock" | "real";
 
 type EngineModule = {
   createEngine?: (arg: never) => Engine;
-  createFetchLlm?: (cfg: { apiKey: string; project: string; location?: string; fetchImpl?: typeof fetch }) => unknown;
+  createClaudeLlm?: (cfg: { apiKey: string; guard?: () => void | Promise<void> }) => unknown;
   provisionalProfile?: (input: StartInput) => Profile;
   createWarmup?: (d: { llm: unknown; onUsage?: UsageSink }) => WarmupPort;
   engine?: Engine;
@@ -52,13 +52,13 @@ const REAL = import.meta.glob<EngineModule>("./engine/index.ts");
 
 export function wantsReal(env: Env): boolean {
   const e = env as Env & { ENGINE?: string };
-  return String(e.ENGINE ?? "real").toLowerCase() !== "mock" && generationEnabled(env) && !!env.GCP_API_KEY;
+  return String(e.ENGINE ?? "real").toLowerCase() !== "mock" && generationEnabled(env) && !!(env as unknown as LlmEnv).ANTHROPIC_API_KEY;
 }
 
 const isEngine = (x: unknown): x is Engine => !!x && typeof x === "object" && typeof (x as Engine).generateYears === "function";
 
 /** Every real model call's usage (the session agent tallies the session's cost from it). */
-export type UsageSink = (u: { purpose: string; model: string; inputTokens: number; outputTokens: number; thoughtTokens: number; cachedTokens?: number; hedged: boolean; ms: number; firstTokenMs?: number }) => void;
+export type UsageSink = (u: { purpose: string; model: string; inputTokens: number; outputTokens: number; thoughtTokens: number; cachedTokens?: number; cacheWriteTokens?: number; searchQueries?: number; hedged: boolean; ms: number; firstTokenMs?: number }) => void;
 
 /** Year-writer outcomes (repaired, fallback, filler): the session agent logs the bad ones for /admin. */
 export type MetricSink = (m: YearMetric) => void;
@@ -77,14 +77,12 @@ export async function loadEngine(env: Env, onUsage?: UsageSink, onMetric?: Metri
   try {
     const mod = await load();
     const llm =
-      typeof mod.createFetchLlm === "function"
-        ? mod.createFetchLlm({
-            apiKey: env.GCP_API_KEY,
-            project: env.GCP_PROJECT,
-            location: (env as Env & { GCP_LOCATION?: string }).GCP_LOCATION || "global",
-            fetchImpl: async (input: RequestInfo | URL, init?: RequestInit) => {
+      typeof mod.createClaudeLlm === "function"
+        ? mod.createClaudeLlm({
+            apiKey: (env as unknown as LlmEnv).ANTHROPIC_API_KEY ?? "",
+            // Before every model request: the session's hard cap and the app-wide spend cap.
+            guard: async () => {
               if (blocked?.() || (await overCap(env))) throw new GenerationDisabledError();
-              return fetch(input, init);
             },
           })
         : null;
@@ -98,14 +96,14 @@ export async function loadEngine(env: Env, onUsage?: UsageSink, onMetric?: Metri
       : mod.default;
     // The hedge writer: every year on the fast model (no heavy lead after forks). No mock fallback:
     // if it fails, the primary simply keeps going.
-    const FAST = env.MODEL_FAST || "gemini-3.5-flash-lite";
+    const FAST = env.MODEL_FAST || DEFAULT_FAST;
     const backup =
       typeof mod.createEngine === "function" && llm
         ? (mod.createEngine as Create)({ llm, onUsage, onMetric, models: { forkLeadYears: 0, yearsBySpeed: { "1x": FAST, "2x": FAST, "4x": FAST, auto: FAST } } })
         : undefined;
     const kit = (made as { small?: SmallDecisionKit } | undefined)?.small;
     // The warm-up refreshes the first fork after the last answer only if that lands in <= 3 s: the
-    // fast model for every tier (3.8 Flash takes 5-17 s for that card). No mock fallback either.
+    // fast model for every tier (the heavy model takes far longer for that card). No mock fallback either.
     const quick =
       typeof mod.createEngine === "function" && llm
         ? (mod.createEngine as Create)({ llm, onUsage, onMetric, models: { heavy: FAST, repair: FAST, forkLeadYears: 0, yearsBySpeed: { "1x": FAST, "2x": FAST, "4x": FAST, auto: FAST } } })

@@ -9,8 +9,8 @@
  *     sampled beats, budgets + cooldowns, money anchors, quiet years, validator, scene sanity
  *   - model: the words: decisions, years, captions, verdicts, chat
  *   - validator + one repair call per bad year, then a code fallback
- * Models: heavy = gemini-3.8-flash (thinking low) for lives/big decisions/profile/ending/chat;
- * fast = gemini-3.5-flash-lite for small decisions, answer folding, safety, captions and the
+ * Models: heavy = claude-sonnet-5-5 (effort low) for lives/big decisions/profile/ending/chat;
+ * fast = claude-haiku-5-5 (thinking off) for small decisions, answer folding, safety, captions and the
  * coarse hidden branches. Calls are hedged against the slow-first-token tail.
  *
  * WIRING (for the session agent; this is what scripts/eval/session.ts does):
@@ -68,7 +68,7 @@ export type { SmallDecisionKit, FoldItem, FoldResult, Thread } from "./smalls";
  * reads `small` from the engine object (worker/engine-select.ts passes it through).
  */
 export type EngineWithSmalls = Engine & { small: SmallDecisionKit };
-export { createFetchLlm } from "./llm-port";
+export { createClaudeLlm } from "./llm-port";
 export type { LlmPort } from "./llm-port";
 
 export interface EngineDeps {

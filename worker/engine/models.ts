@@ -1,21 +1,22 @@
 /**
- * Engine-side model calls: routing (Gemini vs the OpenAI-compatible gpt-oss endpoint), hedged
- * requests, usage reporting and zod parsing. Everything else in the engine calls through here.
+ * Engine-side model calls: hedged requests, usage reporting and zod parsing. Everything else in
+ * the engine calls through here. Models are Claude (worker/engine/llm-port.ts).
  *
- * Hedging: on Sat Nov 7 ~2:40am we measured gemini-3.8-flash streams that stall ~25 s after the
- * headers in about 1 of 3 calls. A second identical request started after `hedgeMs` without a
- * first token wins in those cases; the loser is aborted, so the extra spend is bounded.
+ * Hedging: a second identical request started after `hedgeMs` without a first token wins when a
+ * stream stalls; the loser is aborted, so the extra spend is bounded. The deadlines below were
+ * measured on Gemini (Nov 7) and are NOT re-measured on Claude yet: Sonnet thinks before its
+ * first text, so it gets the slow-first-token deadlines until someone times it.
  */
 import type { z } from "zod";
-import { geminiSchema } from "../../shared/schema";
-import { extractJsonText, isOpenAIModel, LlmError, type LlmPort, type LlmTurn, type LlmUsage, type ThinkingLevel } from "./llm-port";
+import { modelSchema } from "../../shared/schema";
+import { extractJsonText, LlmError, type LlmPort, type LlmTurn, type LlmUsage, type ThinkingLevel } from "./llm-port";
 
 export type Tier = "heavy" | "fast" | "branch" | "repair";
 
 export interface EngineModels {
-  /** Lives, big decisions, profile, ending, chat. Default gemini-3.8-flash (thinking low). */
+  /** Lives, big decisions, profile, ending, chat. Default claude-sonnet-5-5 (effort low). */
   heavy: string;
-  /** Small decisions, answer folding, safety, captions. Default gemini-3.5-flash-lite. */
+  /** Small decisions, answer folding, safety, captions. Default claude-haiku-5-5 (thinking off). */
   fast: string;
   /** Coarse hidden-branch steps. Default = fast. */
   branch: string;
@@ -28,21 +29,23 @@ export interface EngineModels {
   yearsBySpeed: Partial<Record<"1x" | "2x" | "4x" | "auto", string>>;
   /** With a per-speed years model: how many years right after a fork the heavy model still writes. */
   forkLeadYears: number;
-  /** Fallback model raced in when a request and its hedge both stall ("" = none). Default gemini-3.6-flash. */
+  /** Fallback model raced in when a request and its hedge both stall ("" = none). Default: the fast model. */
   fallback: string;
-  /** Thinking level for Gemini 3.x heavy calls ("low" per D-062). */
+  /** Thinking level for heavy calls ("low" per D-062); sent to Claude as output_config.effort. */
   heavyThinking: ThinkingLevel;
 }
 
 export const DEFAULT_MODELS: EngineModels = {
-  heavy: "gemini-3.8-flash",
-  fast: "gemini-3.5-flash-lite",
-  branch: "gemini-3.5-flash-lite",
-  repair: "gemini-3.8-flash",
-  fallback: "gemini-3.6-flash",
-  // Auto plays a year every 1.5 s and 4x every 2 s: 3.8 Flash writes ~2.8 s/year, Flash-Lite ~1.1 s/year.
+  heavy: "claude-sonnet-5-5",
+  fast: "claude-haiku-5-5",
+  branch: "claude-haiku-5-5",
+  repair: "claude-sonnet-5-5",
+  // Two models only (Dec 2026): a stalled heavy call falls back to the fast model; fast calls have none.
+  fallback: "claude-haiku-5-5",
+  // Auto plays a year every 1.5 s and 4x every 2 s, so the fast model writes those years (the split
+  // was set on Gemini: 3.8 Flash ~2.8 s/year, Flash-Lite ~1.1 s/year; Claude is not timed yet).
   // With forkLeadYears the heavy model still writes the 2 consequence years after each fork (docs/EVAL.md).
-  yearsBySpeed: { auto: "gemini-3.5-flash-lite", "4x": "gemini-3.5-flash-lite" },
+  yearsBySpeed: { auto: "claude-haiku-5-5", "4x": "claude-haiku-5-5" },
   forkLeadYears: 2,
   heavyThinking: "low",
 };
@@ -86,8 +89,7 @@ export function modelFor(models: EngineModels, tier: Tier): string {
 }
 
 function thinkingFor(models: EngineModels, model: string, tier: Tier): ThinkingLevel | undefined {
-  if (isOpenAIModel(model)) return undefined;
-  if (/flash-lite/.test(model)) return undefined; // levels not listed for 3.5 Flash-Lite; its default is fast
+  if (/haiku/.test(model)) return undefined; // the fast model runs with thinking off (llm-port reasoningFor)
   if (tier === "fast") return "low";
   return models.heavyThinking;
 }
@@ -139,10 +141,7 @@ export const FAST_FIRST_TOKEN_MS = 3500;
 export const FIRST_TOKEN_DEADLINE_MS = 30_000;
 /** Abort a stream that sends nothing for this long after it started. */
 export const STREAM_IDLE_MS = 20_000;
-const SLOW_FIRST_TOKEN = /argon|pro|gpt-oss/;
-
-const jsonInstruction = (system: string, schema: Record<string, unknown> | undefined) =>
-  schema ? `${system}\n\nReply with one JSON object only (no prose, no code fences), matching this JSON Schema:\n${JSON.stringify(schema)}` : system;
+const SLOW_FIRST_TOKEN = /sonnet|opus|fable/;
 
 export function createCaller(deps: CallerDeps) {
   const { llm, models } = deps;
@@ -186,24 +185,8 @@ export function createCaller(deps: CallerDeps) {
   /** Non-streaming variant (kept for callers that need generateJSON semantics, e.g. the Worker port). */
   async function jsonOnce<S extends z.ZodType>(c: JsonCall<S>): Promise<{ data: z.infer<S> | null; raw: unknown; issues: string[]; model: string }> {
     const model = modelFor(models, c.tier);
-    const jsonSchema = geminiSchema(c.schema);
+    const jsonSchema = modelSchema(c.schema);
     const run = async (signal: AbortSignal): Promise<{ text: string; usage: LlmUsage }> => {
-      if (isOpenAIModel(model)) {
-        const r = await llm.chatCompletionsOpenAI({
-          model,
-          messages: [
-            { role: "system", content: jsonInstruction(c.system, jsonSchema) },
-            ...(c.history ?? []).map((t) => ({ role: t.role, content: t.text })),
-            { role: "user", content: c.prompt },
-          ],
-          jsonSchema,
-          maxTokens: c.maxOutputTokens ? c.maxOutputTokens + 3000 : undefined,
-          reasoningEffort: "low",
-          timeoutMs: c.timeoutMs,
-          signal,
-        });
-        return { text: r.text, usage: r.usage };
-      }
       const r = await llm.generateJSON<unknown>({
         model,
         system: c.system,
@@ -241,59 +224,17 @@ export function createCaller(deps: CallerDeps) {
 
   function open(c: StreamCall, model: string, jsonSchema: Record<string, unknown> | undefined): Src {
     const ac = new AbortController();
-    if (!isOpenAIModel(model)) {
-      const iterable = llm.streamText({
-        model,
-        system: c.system,
-        prompt: c.prompt,
-        history: c.history,
-        schema: jsonSchema,
-        thinkingLevel: thinkingFor(models, model, c.tier),
-        maxOutputTokens: c.maxOutputTokens,
-        signal: ac.signal,
-      });
-      return { ac, it: iterable[Symbol.asyncIterator]() };
-    }
-    // Adapt the callback-style OpenAI stream to an async iterator.
-    const queue: Chunk[] = [];
-    let wake: (() => void) | null = null;
-    let finished = false;
-    let error: unknown = null;
-    llm
-      .chatCompletionsOpenAI({
-        model,
-        messages: [
-          { role: "system", content: jsonInstruction(c.system, jsonSchema) },
-          ...(c.history ?? []).map((t) => ({ role: t.role, content: t.text })),
-          { role: "user", content: c.prompt },
-        ],
-        jsonSchema,
-        maxTokens: c.maxOutputTokens ? c.maxOutputTokens + 3000 : undefined,
-        reasoningEffort: "low",
-        signal: ac.signal,
-        onDelta: (t) => {
-          queue.push({ text: t });
-          wake?.();
-        },
-      })
-      .then((r) => void queue.push({ text: "", usage: r.usage }))
-      .catch((e: unknown) => void (error = e))
-      .finally(() => {
-        finished = true;
-        wake?.();
-      });
-    const it: AsyncIterator<Chunk> = {
-      async next() {
-        for (;;) {
-          if (queue.length) return { value: queue.shift()!, done: false };
-          if (error) throw error;
-          if (finished) return { value: undefined, done: true };
-          await new Promise<void>((r) => (wake = r));
-          wake = null;
-        }
-      },
-    };
-    return { ac, it };
+    const iterable = llm.streamText({
+      model,
+      system: c.system,
+      prompt: c.prompt,
+      history: c.history,
+      schema: jsonSchema,
+      thinkingLevel: thinkingFor(models, model, c.tier),
+      maxOutputTokens: c.maxOutputTokens,
+      signal: ac.signal,
+    });
+    return { ac, it: iterable[Symbol.asyncIterator]() };
   }
 
   /**
@@ -302,9 +243,9 @@ export function createCaller(deps: CallerDeps) {
    */
   async function* stream(c: StreamCall): AsyncGenerator<string> {
     const model = c.model || modelFor(models, c.tier);
-    const jsonSchema = c.schema ? geminiSchema(c.schema) : undefined;
+    const jsonSchema = c.schema ? modelSchema(c.schema) : undefined;
     type First = { kind: "ok"; s: Src; chunk: Chunk | null } | { kind: "err"; s: Src; err: unknown };
-    // Thinking-first models (argon, gpt-oss) normally take 5-15 s to a first token: hedge later, wait longer.
+    // Thinking-first models (Sonnet and up) can take several seconds to a first token: hedge later, wait longer.
     const slow = SLOW_FIRST_TOKEN.test(model);
     const hedgeMs = c.hedgeMs ? (slow ? Math.max(c.hedgeMs, 15_000) : c.hedgeMs) : 0;
     const deadlineMs = slow ? 2 * FIRST_TOKEN_DEADLINE_MS : FIRST_TOKEN_DEADLINE_MS;
@@ -324,7 +265,7 @@ export function createCaller(deps: CallerDeps) {
       pending.set(s, firstText(s));
     };
     // Third racer: the fallback model (D-062 chain), if the request and its hedge both stall.
-    const fallbackModel = models.fallback && models.fallback !== model && !isOpenAIModel(model) ? models.fallback : null;
+    const fallbackModel = models.fallback && models.fallback !== model ? models.fallback : null;
     const t0 = Date.now();
     add();
     let winner: Src | null = null;
@@ -387,18 +328,17 @@ export function createCaller(deps: CallerDeps) {
   }
 
   /**
-   * One Google-Search-grounded JSON call (llm.groundedText), time-boxed: resolves null on timeout,
+   * One web-search-backed JSON call (llm.groundedText, Claude's web search tool), time-boxed: resolves null on timeout,
    * error, a port without grounding, or an answer that fails the schema. Never hedged (each try
    * bills its searches). Usage, searches included, goes through onUsage like every call.
    */
   async function grounded<S extends z.ZodType>(c: { purpose: string; system: string; prompt: string; schema: S; timeoutMs: number; tier?: Tier; maxOutputTokens?: number }): Promise<{ data: z.infer<S>; queries: string[]; sources: string[]; ms: number } | null> {
     if (!llm.groundedText) return null;
     const model = modelFor(models, c.tier ?? "fast");
-    if (isOpenAIModel(model)) return null;
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), c.timeoutMs);
     try {
-      const r = await llm.groundedText({ model, system: c.system, prompt: c.prompt, schema: geminiSchema(c.schema), maxOutputTokens: c.maxOutputTokens ?? 1200, timeoutMs: c.timeoutMs, signal: ac.signal });
+      const r = await llm.groundedText({ model, system: c.system, prompt: c.prompt, schema: modelSchema(c.schema), maxOutputTokens: c.maxOutputTokens ?? 1200, timeoutMs: c.timeoutMs, signal: ac.signal });
       report(c.purpose, r.usage, false);
       const parsed = parseJson(c.schema, r.text, model);
       return parsed.data ? { data: parsed.data, queries: r.queries, sources: r.sources, ms: r.usage.ms } : null;

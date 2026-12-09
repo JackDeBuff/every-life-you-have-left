@@ -253,7 +253,7 @@ export async function makePortrait(p: { sessionId: string; age: number; band?: P
   return j;
 }
 
-/** Gemini TTS. voice "future" (older, warm; default) or "interviewer". Returns an object URL for <audio>. */
+/** Server TTS (off while shared/features.ts VOICE_ENABLED is false). voice "future" (older, warm; default) or "interviewer". Returns an object URL for <audio>. */
 export async function speak(text: string, voice: "future" | "interviewer" = "future", sessionId?: string): Promise<string> {
   const res = await fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, voice, sessionId }) });
   if (!res.ok) throw new Error(`tts ${res.status}`);

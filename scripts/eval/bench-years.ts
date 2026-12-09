@@ -10,7 +10,7 @@ import { nodeLlm } from "./env";
 import { costOf } from "./pricing";
 import type { SessionResult } from "./session";
 
-const [file, model = "gemini-3.8-flash", thinking = "low", n = "8"] = process.argv.slice(2);
+const [file, model = "claude-sonnet-5-5", thinking = "low", n = "8"] = process.argv.slice(2);
 const rows = JSON.parse(readFileSync(new URL(`./results/${file}`, import.meta.url), "utf8")) as { result: SessionResult }[];
 const r = rows[0]!.result;
 const t = r.transcript;

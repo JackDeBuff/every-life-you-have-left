@@ -1,27 +1,27 @@
 /**
  * Media routes (Hono, beside the session agent):
- *   POST /api/transcribe   audio body (audio/*) or multipart "audio" → { text }            (fast model)
+ *   POST /api/transcribe   503 voice_off (voice is switched off: shared/features.ts)
  *   POST /api/portrait     JSON { sessionId, band?, age, appearance?, selfie? (data URL or base64), selfieMime? }
  *                          → { url, band, forAge, model }. band "now" (default) draws the base portrait;
  *                          "35" | "50" | "70" ages the stored base image (same person, same style).
- *   POST /api/tts          JSON { text, voice?: "future" | "interviewer" | <voice name>, sessionId? } → audio/wav
- *                          (cached in R2 by hash; x-media-url header has the same-origin URL)
+ *   POST /api/tts          503 voice_off
  *   POST /api/upload       multipart { sessionId, kind: cv|linkedin|ai_export, text?, file? } → { ok, chars, key }
- *                          Raw file → R2; text (pdf.js in the browser, or Gemini for scans) → agent.addDocument
+ *                          Raw file → R2; text (pdf.js in the browser, or Claude for scans) → agent.addDocument
  *   GET  /media/<key>      R2 object, same origin
+ * Portraits are drawn by a Workers AI image model (binding AI), text is read by Claude.
  * Never log bodies. Portraits are illustrated, never photoreal; race is never inferred (D-011, D-086).
  */
 import { encryptBytes, type CryptoEnv } from "./crypto";
 import { getAgentByName } from "agents";
 import { Hono } from "hono";
 import { Appearance, PortraitAgeBand, type Portrait } from "../shared/sim";
+import { costOf } from "./engine/pricing";
 import { MEDIA_USD, recordSpend } from "./spend";
-import { GeminiError, GenerationDisabledError, VOICES, futureVoiceFor, b64ToBytes, bindLlm, bytesToB64, generateImage, generateText, transcribe, tts, type LlmEnv } from "./llm";
+import { GenerationDisabledError, LlmError, b64ToBytes, bindLlm, bytesToB64, generateImage, generateText, type LlmEnv } from "./llm";
 
 type AppEnv = { Bindings: Env };
 export const media = new Hono<AppEnv>();
 
-const MAX_AUDIO = 15 * 1024 * 1024;
 const MAX_IMAGE = 8 * 1024 * 1024;
 const MAX_FILE = 20 * 1024 * 1024;
 
@@ -32,16 +32,11 @@ media.use("*", async (c, next) => {
 
 function fail(e: unknown) {
   if (e instanceof GenerationDisabledError) return { status: 503 as const, body: { ok: false, error: "generation_disabled" } };
-  if (e instanceof GeminiError) return { status: 502 as const, body: { ok: false, error: "model_error", status: e.status } };
+  if (e instanceof LlmError) return { status: 502 as const, body: { ok: false, error: "model_error", status: e.status } };
   return { status: 500 as const, body: { ok: false, error: "internal" } };
 }
 
 const safeId = (s: unknown) => (typeof s === "string" && /^[A-Za-z0-9_-]{4,80}$/.test(s) ? s : null);
-
-async function sha256(s: string): Promise<string> {
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
-}
 
 async function noteMedia(env: Env, key: string, sessionId: string | null, kind: string, band: string | null, model: string | null) {
   try {
@@ -57,15 +52,6 @@ function sessionStub(env: Env, sessionId: string) {
   return getAgentByName(env.SessionAgent, sessionId);
 }
 
-/** The gender they gave (for the future-you voice); null when unknown. */
-async function genderOf(env: Env, sessionId: string): Promise<string | null> {
-  try {
-    return await (await sessionStub(env, sessionId)).genderState();
-  } catch {
-    return null;
-  }
-}
-
 /** A saved life (D-101) keeps its raw files; incognito doesn't. Unknown (no session yet) = don't keep. */
 async function keepsFiles(env: Env, sessionId: string): Promise<boolean> {
   try {
@@ -78,32 +64,10 @@ async function keepsFiles(env: Env, sessionId: string): Promise<boolean> {
 
 // ---------------------------------------------------------------------------------------------
 
-media.post("/api/transcribe", async (c) => {
-  const ct = c.req.header("content-type") ?? "";
-  let mime = "audio/webm";
-  let bytes: Uint8Array;
-  if (ct.startsWith("multipart/form-data")) {
-    const form = await c.req.formData();
-    const f = form.get("audio");
-    if (!f || typeof f === "string") return c.json({ ok: false, error: "missing_audio" }, 400);
-    mime = f.type || mime;
-    bytes = new Uint8Array(await f.arrayBuffer());
-  } else {
-    mime = ct.split(";")[0]?.trim() || mime;
-    bytes = new Uint8Array(await c.req.arrayBuffer());
-  }
-  if (!bytes.length) return c.json({ ok: false, error: "empty_audio" }, 400);
-  if (bytes.length > MAX_AUDIO) return c.json({ ok: false, error: "too_large" }, 413);
-  try {
-    const t0 = Date.now();
-    const text = await transcribe({ mimeType: mime, data: bytesToB64(bytes) }, { signal: c.req.raw.signal });
-    await recordSpend(c.env, MEDIA_USD.transcribe, { now: true });
-    return c.json({ ok: true, text, ms: Date.now() - t0 });
-  } catch (e) {
-    const f = fail(e);
-    return c.json(f.body, f.status);
-  }
-});
+/** Voice is off (shared/features.ts): no speech model since the move off Google Cloud. */
+const voiceOff = { ok: false, error: "voice_off" } as const;
+
+media.post("/api/transcribe", (c) => c.json(voiceOff, 503));
 
 // ---------------------------------------------------------------------------------------------
 
@@ -206,7 +170,7 @@ media.post("/api/portrait", async (c) => {
         prompt = `Draw ${describe(appearance?.success ? appearance.data : null)}, about ${forAge} years old. ${STYLE}`;
       }
     }
-    const img = await generateImage(prompt, { image, aspectRatio: "1:1", signal: c.req.raw.signal });
+    const img = await generateImage(prompt, { image, signal: c.req.raw.signal });
     await recordSpend(c.env, MEDIA_USD.image, { now: true });
     const ext = img.mimeType.includes("jpeg") ? "jpg" : img.mimeType.split("/")[1] ?? "png";
     const unique = `portraits/${sessionId}/${band.data}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
@@ -229,38 +193,7 @@ media.post("/api/portrait", async (c) => {
 
 // ---------------------------------------------------------------------------------------------
 
-media.post("/api/tts", async (c) => {
-  let body: { text?: string; voice?: string; sessionId?: string; style?: string };
-  try {
-    body = await c.req.json();
-  } catch {
-    return c.json({ ok: false, error: "bad_json" }, 400);
-  }
-  const text = String(body.text ?? "").trim().slice(0, 2000);
-  if (!text) return c.json({ ok: false, error: "empty_text" }, 400);
-  const sid = safeId(body.sessionId);
-  const voice =
-    body.voice === "interviewer" ? VOICES.interviewer
-    : !body.voice || body.voice === "future" ? futureVoiceFor(sid ? await genderOf(c.env, sid) : null)
-    : /^[A-Za-z]{3,20}$/.test(body.voice) ? body.voice
-    : VOICES.future;
-  const style =
-    body.style?.slice(0, 200) ??
-    (voice === VOICES.interviewer ? "calm, friendly" : "slow, warm, older voice, looking back on a life");
-  const key = `tts/${await sha256(`${voice}|${style}|${text}`)}.wav`;
-  const hit = await c.env.UPLOADS.get(key);
-  if (hit) return new Response(hit.body, { headers: { "content-type": "audio/wav", "cache-control": "public, max-age=31536000, immutable", "x-media-url": `/media/${key}` } });
-  try {
-    const audio = await tts(text, { voice, style, signal: c.req.raw.signal });
-    await recordSpend(c.env, MEDIA_USD.tts, { now: true });
-    await c.env.UPLOADS.put(key, audio.bytes, { httpMetadata: { contentType: "audio/wav" } });
-    void noteMedia(c.env, key, safeId(body.sessionId), "tts", voice, audio.model);
-    return new Response(audio.bytes, { headers: { "content-type": "audio/wav", "cache-control": "no-store", "x-media-url": `/media/${key}`, "x-model": audio.model } });
-  } catch (e) {
-    const f = fail(e);
-    return c.json(f.body, f.status);
-  }
-});
+media.post("/api/tts", (c) => c.json(voiceOff, 503));
 
 // ---------------------------------------------------------------------------------------------
 
@@ -304,12 +237,10 @@ media.post("/api/upload", async (c) => {
           void noteMedia(c.env, key, sessionId, `upload_${kind}`, null, null);
         }
       }
-      // Scanned PDF (no text from pdf.js): let Gemini read it (D-066).
+      // Scanned PDF (no text from pdf.js): let Claude read it (D-066).
       if (!text.trim() && (file.type === "application/pdf" || name.toLowerCase().endsWith(".pdf"))) {
-        const r = await generateText("fast", [
-          { role: "user", parts: [{ inlineData: { mimeType: "application/pdf", data: bytesToB64(bytes) } }, { text: "Extract all the text of this document as plain text. No commentary." }] },
-        ], { timeoutMs: 45_000 });
-        await recordSpend(c.env, MEDIA_USD.image, { now: true }); // a PDF read: about an image's worth
+        const r = await generateText("fast", "Extract all the text of this document as plain text. No commentary.", { pdf: bytes, timeoutMs: 45_000, signal: c.req.raw.signal });
+        await recordSpend(c.env, costOf(r.usage), { now: true });
         text = r.text;
       }
     }

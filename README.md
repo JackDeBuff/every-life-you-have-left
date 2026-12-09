@@ -28,8 +28,7 @@ You only get to live one of them. **Every Life You Have Left** lets you live sev
 
 ## What happens when you play
 
-**1. Tell it who you are.** Your age, your city, one line about what's been on your mind. Type it or
-hold to talk. Add a CV, a LinkedIn PDF or an export from your AI app if you want it to know you faster.
+**1. Tell it who you are.** Your age, your city, one line about what's been on your mind. Add a CV, a LinkedIn PDF or an export from your AI app if you want it to know you faster.
 A short warm-up (up to five questions) fills in the rest.
 
 **2. Your life starts playing.** A little 3D world shows the year you're in: your home, your street,
@@ -59,7 +58,7 @@ own people, its own money, its own one-line verdict. None of them is ranked best
 
 Then:
 - **A postcard from you at 70**, with a QR code to share it.
-- **"Where do you see yourself in five years?"**, answered by each version of you, read aloud.
+- **"Where do you see yourself in five years?"**, answered by each version of you.
 - **Talk to any version of you**, at any age. Ask the 70-year-old who moved to New York if it was worth it.
 
 <img src=".github/readme/talk.gif" alt="Talk to any version of you: pick an age, ask for a letter, and 45-year-old you writes back from the life they lived" width="100%">
@@ -152,7 +151,7 @@ model). The in-game cues are in [`public/music/`](public/music/).
 <table>
 <tr><td><b>One Worker</b></td><td>Cloudflare Workers serves the React app and a Hono API from one deployment.</td></tr>
 <tr><td><b>One live session per life</b></td><td>A Durable Object (Cloudflare Agents SDK) runs each life: it plans the years, writes ahead, holds the hidden branches and streams patches to the browser over a WebSocket.</td></tr>
-<tr><td><b>The writers</b></td><td>Gemini on Google Cloud: Flash for the years and the forks, Flash-Lite for small cards and branches, an image model for the portraits, a speech model for future-you's voice, Google Search grounding to check the places and employers you name.</td></tr>
+<tr><td><b>The writers</b></td><td>Claude (Anthropic API): Sonnet for the years and the forks, Haiku for small cards and branches, and Claude's web search to check the places and employers you name. Portraits are drawn by an image model on Cloudflare Workers AI. (The hackathon build ran on Gemini on Google Cloud, and had a speech model for future-you's voice and hold-to-talk; voice is switched off for now.)</td></tr>
 <tr><td><b>The truth</b></td><td>A ledger of people, places, work and money that every generated year is checked against. Pacing, life shocks, children, money continuity and name choice are all owned by code, not left to the model.</td></tr>
 <tr><td><b>The world</b></td><td>React Three Fiber renders a per-year diorama from a scene spec, with CC0 models by Kenney and Quaternius. Pedestrians path-find around your house (and a test walks 17,000 of them to prove it).</td></tr>
 <tr><td><b>Storage</b></td><td>D1 for saved lives, R2 for files, a daily cron for retention, app-level encryption for uploads.</td></tr>
@@ -170,8 +169,7 @@ npm run dev
 ```
 
 Open `http://localhost:5173/?demo=alex` to play the offline demo life without any API key. For real
-lives, add a `.dev.vars` file with `GCP_API_KEY` (a Google Cloud key with Vertex AI / Agent Platform
-access), `ADMIN_PASSCODE` and `DATA_KEY` (32 random bytes, base64: `openssl rand -base64 32`).
+lives, add a `.dev.vars` file with `ANTHROPIC_API_KEY` (a Claude API key), `ADMIN_PASSCODE` and `DATA_KEY` (32 random bytes, base64: `openssl rand -base64 32`).
 
 Checks: `npm run typecheck`, `npm run check:qa` (life-consistency and pacing regressions),
 `npm run check:world` (nobody walks through a wall).

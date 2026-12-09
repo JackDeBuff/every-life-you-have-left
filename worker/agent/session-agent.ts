@@ -419,7 +419,7 @@ export class SessionAgent extends Agent<Env, AgentState> implements SessionCalls
     const c = costOf(u);
     void recordSpend(this.env, c);
     // Latency trail for timing runs (no personal data): purpose, model, first token, total, cache hits.
-    console.log(`[llm] ${u.purpose} ${u.model.replace("gemini-", "")} ft=${u.firstTokenMs ?? "-"} ms=${u.ms} in=${u.inputTokens} cached=${u.cachedTokens ?? 0}${u.hedged ? " hedged" : ""}`);
+    console.log(`[llm] ${u.purpose} ${u.model.replace("claude-", "")} ft=${u.firstTokenMs ?? "-"} ms=${u.ms} in=${u.inputTokens} cached=${u.cachedTokens ?? 0}${u.hedged ? " hedged" : ""}`);
     this.spend.usd += c;
     this.spend.listUsd += costOf(u, { cache: false });
     this.spend.calls++;

@@ -2,11 +2,11 @@
  * The contract between the Worker, the prompts and the UI (CLAUDE.md "Contracts").
  * Change deliberately; update every user (worker/, src/, shared/demo, scripts) in the same commit.
  *
- * Gemini rules for any schema that is sent as `generationConfig.responseJsonSchema`
- * (research/04 §3.1): no unions except `X | null`, enums are small string lists, short property
- * names, small header fields BEFORE big arrays (so streaming shows the title first),
- * and length guidance lives in `.describe()` because Gemini drops minLength/maxLength.
- * Use `geminiSchema(zodSchema)` to get the JSON Schema; validate the result with zod.
+ * Rules for any schema that is sent to the model as structured output (written for Gemini in
+ * research/04 §3.1, kept for Claude): no unions except `X | null`, enums are small string lists,
+ * short property names, small header fields BEFORE big arrays (so streaming shows the title
+ * first), and length guidance lives in `.describe()` because the API drops minLength/maxLength.
+ * Use `modelSchema(zodSchema)` to get the JSON Schema; validate the result with zod.
  */
 import { z } from "zod";
 import { BASE_RATE_IDS } from "./baseRates";
@@ -503,48 +503,68 @@ export const encodeSse = (ev: StreamEvent): string => `event: ${ev.type}\ndata: 
 // ---------------------------------------------------------------------------------------------
 
 type Json = { [k: string]: unknown };
+/** Keywords Claude's structured outputs reject or ignore. */
 const DROP = new Set([
-  "$schema", "$id", "additionalProperties", "minLength", "maxLength", "pattern", "default",
-  "uniqueItems", "minProperties", "maxProperties", "exclusiveMinimum", "exclusiveMaximum",
+  "$schema", "$id", "minLength", "maxLength", "pattern", "default", "uniqueItems", "minProperties",
+  "maxProperties", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minimum", "maximum",
+  "minItems", "maxItems",
 ]);
+const FORMATS = new Set(["date-time", "time", "date", "duration", "email", "hostname", "uri", "ipv4", "ipv6", "uuid"]);
 const SAFE = Number.MAX_SAFE_INTEGER;
+
+/** The number and list-size limits the schema can't carry, as words the model still reads. */
+function limitsNote(src: Json): string {
+  const n = (k: string) => (typeof src[k] === "number" && Math.abs(src[k] as number) < SAFE ? (src[k] as number) : null);
+  const [min, max, minI, maxI] = [n("minimum"), n("maximum"), n("minItems"), n("maxItems")];
+  const out: string[] = [];
+  if (min !== null && max !== null) out.push(`${min} to ${max}`);
+  else if (min !== null) out.push(`at least ${min}`);
+  else if (max !== null) out.push(`at most ${max}`);
+  if (minI !== null && maxI !== null) out.push(minI === maxI ? `exactly ${minI} items` : `${minI} to ${maxI} items`);
+  else if (minI) out.push(`at least ${minI} items`);
+  else if (maxI !== null) out.push(`at most ${maxI} items`);
+  return out.join("; ");
+}
 
 function clean(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(clean);
   if (!node || typeof node !== "object") return node;
   const src = node as Json;
-
-  // `X | null` (zod .nullable()) -> { ...X, type: [X.type, "null"] }  (Gemini supports type arrays)
-  if (Array.isArray(src.anyOf) && src.anyOf.length === 2) {
-    const [a, b] = src.anyOf as Json[];
-    const nonNull = a?.type === "null" ? b : b?.type === "null" ? a : null;
-    if (nonNull && typeof nonNull.type === "string") {
-      const merged = clean(nonNull) as Json;
-      merged.type = [nonNull.type, "null"];
-      if (src.description && !merged.description) merged.description = src.description;
-      return merged;
-    }
-  }
-
   const out: Json = {};
   for (const [k, v] of Object.entries(src)) {
     if (DROP.has(k)) continue;
-    if ((k === "minimum" && v === -SAFE) || (k === "maximum" && v === SAFE)) continue;
+    if (k === "format" && !(typeof v === "string" && FORMATS.has(v))) continue;
     if (k === "const") {
       out.enum = [v];
       continue;
     }
-    out[k] = clean(v);
+    // `properties` maps field names to schemas: a field may be called "default" or "format".
+    out[k] = k === "properties" && v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v as Json).map(([name, sub]) => [name, clean(sub)]))
+      : clean(v);
+  }
+  // Structured outputs need every object closed.
+  if (out.type === "object" && out.properties) out.additionalProperties = false;
+  const note = limitsNote(src);
+  if (note) out.description = out.description ? `${String(out.description)} (${note})` : note;
+  // `X | null` (zod .nullable()) arrives as a type array; anyOf is the form the API documents.
+  if (Array.isArray(out.type)) {
+    const { type, description, ...rest } = out;
+    return {
+      anyOf: (type as string[]).map((t) => (t === "null" ? { type: "null" } : { ...rest, type: t })),
+      ...(description ? { description } : {}),
+    };
   }
   return out;
 }
 
 /**
- * JSON Schema for `generationConfig.responseJsonSchema` (with responseMimeType
- * "application/json"). Strips what Gemini ignores or rejects; keeps type, properties, required,
- * enum, items, min/maxItems, minimum/maximum, description, type arrays with "null".
+ * JSON Schema for Claude's structured outputs (`output_config.format`, worker/engine/llm-port.ts).
+ * Keeps type, properties, required, enum, items, anyOf (zod .nullable()) and description; closes
+ * every object; drops what the API rejects. Number ranges and list sizes can't be enforced there,
+ * so they move into the description, and zod still checks them on the way back.
  */
-export function geminiSchema(schema: z.ZodType): Record<string, unknown> {
+export function modelSchema(schema: z.ZodType): Record<string, unknown> {
   return clean(z.toJSONSchema(schema, { target: "draft-2020-12", io: "output", unrepresentable: "any" })) as Record<
     string,
     unknown

@@ -164,9 +164,6 @@ const hangingPort = {
     throw new Error("unused");
   },
   streamText: async function* () {},
-  chatCompletionsOpenAI: async () => {
-    throw new Error("unused");
-  },
   groundedText: (req: { signal?: AbortSignal }) =>
     new Promise((_, reject) => req.signal?.addEventListener("abort", () => reject(new Error("aborted")))),
 } as unknown as LlmPort;

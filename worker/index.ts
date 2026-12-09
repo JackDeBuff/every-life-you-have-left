@@ -12,11 +12,11 @@ import { eraseSession, sweep } from "./privacy";
 import { Hono } from "hono";
 import demo from "../shared/demo/alex.json";
 import { LIFE_KEYS, type LifeKey } from "../shared/lives";
+import { VOICE_ENABLED } from "../shared/features";
 import { DemoBundle } from "../shared/schema";
 import { admin } from "./admin";
 import { wantsReal } from "./engine-select";
-import { GeminiError, GenerationDisabledError, generate, generationEnabled, stream, textDeltas } from "./gemini";
-import { bindLlm, type LlmEnv } from "./llm";
+import { bindLlm, generateText, generationEnabled, GenerationDisabledError, LlmError, streamText, type LlmEnv } from "./llm";
 import { media } from "./media";
 import { share } from "./share";
 import { spendStatus } from "./spend";
@@ -38,7 +38,7 @@ app.get("/api/health", async (c) => {
   } catch {
     db = false;
   }
-  const env = c.env as Env & { MODEL_IMAGE?: string; MODEL_TTS?: string; ENGINE?: string };
+  const env = c.env as Env & { MODEL_IMAGE?: string; ENGINE?: string };
   return c.json({
     ok: true,
     service: "every-life-you-have-left",
@@ -53,45 +53,38 @@ app.get("/api/health", async (c) => {
     models: {
       heavy: c.env.MODEL_HEAVY,
       fast: c.env.MODEL_FAST,
-      quality: c.env.MODEL_QUALITY,
-      fallback: c.env.MODEL_FALLBACK,
       image: env.MODEL_IMAGE,
-      tts: env.MODEL_TTS,
     },
+    voice: VOICE_ENABLED,
   });
 });
 
 /**
- * Tiny live Gemini check via MODEL_FAST. Returns no model text and never echoes the prompt.
- * ?stream=1 exercises the streaming path (stream() + textDeltas()) instead.
+ * Tiny live Claude check via MODEL_FAST. Returns no model text and never echoes the prompt.
+ * ?stream=1 counts the streamed chunks instead of taking the whole answer.
  */
 app.post("/api/smoke", async (c) => {
-  const opts = {
-    models: [c.env.MODEL_FAST],
-    contents: "Reply with exactly one word: ok",
-    maxOutputTokens: 16,
-    timeoutMs: 15_000,
-    attempts: 1,
-    signal: c.req.raw.signal,
-  };
+  bindLlm(c.env as unknown as LlmEnv);
+  const prompt = "Reply with exactly one word: ok";
+  const opts = { maxOutputTokens: 16, timeoutMs: 15_000, signal: c.req.raw.signal };
+  const model = c.env.MODEL_FAST;
+  const t0 = Date.now();
   try {
     if (c.req.query("stream")) {
-      const t0 = Date.now();
-      const { res, model } = await stream(c.env, opts);
       let chunks = 0;
       let text = "";
-      for await (const d of textDeltas(res)) {
+      for await (const d of streamText("fast", prompt, opts)) {
         chunks++;
-        text += d.text;
+        text += d;
       }
       return c.json({ ok: text.trim().length > 0, model, ms: Date.now() - t0, chunks });
     }
-    const r = await generate(c.env, opts);
+    const r = await generateText("fast", prompt, opts);
     return c.json({ ok: r.text.trim().length > 0, model: r.model, ms: r.ms });
   } catch (e) {
     if (e instanceof GenerationDisabledError) return c.json({ ok: false, error: "generation_disabled" }, 503);
-    const status = e instanceof GeminiError ? e.status : 500;
-    return c.json({ ok: false, error: "gemini_error", status }, 502);
+    const status = e instanceof LlmError ? e.status : 500;
+    return c.json({ ok: false, error: "model_error", status }, 502);
   }
 });
 

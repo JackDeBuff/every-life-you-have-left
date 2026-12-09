@@ -257,10 +257,10 @@ export function emptyProfile(input: StartInput, startYear: number, sessionId: st
 }
 
 /** Time box for the grounded lookup: it runs beside the ~10 s profile call, so it adds no wait. */
-export const GROUND_TIMEOUT_MS = 6000;
+export const GROUND_TIMEOUT_MS = 10_000;
 
 /**
- * ONE Google-Search-grounded call (fast model) for facts about the employer, school and city they
+ * ONE web-search-backed call (fast model, Claude web search) for facts about the employer, school and city they
  * named. Fails silently (null) on timeout or error; the profile never waits on it past the time box.
  */
 export async function groundFacts(call: Caller, input: Pick<StartInput, "age" | "city" | "region" | "country" | "line">, docs: DocInput[]): Promise<GroundedFact[] | null> {

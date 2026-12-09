@@ -6,6 +6,7 @@
  * Blocked mic (permission denied): no pretend listening; a calm note says so at once. With
  * `onNotice` the parent shows the note inline under its field; without it, a small bubble does.
  */
+import { VOICE_ENABLED } from "../../shared/features";
 import { duckMusic } from "./music";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./icons";
@@ -59,7 +60,14 @@ export async function transcribe(blob: Blob | null, hint: string): Promise<strin
   return MOCK[Math.floor(Math.random() * MOCK.length)]!;
 }
 
-export function HoldToTalk({
+type HoldToTalkProps = Parameters<typeof HoldToTalkButton>[0];
+
+/** The mic button. Renders nothing while voice is switched off (shared/features.ts). */
+export function HoldToTalk(props: HoldToTalkProps) {
+  return VOICE_ENABLED ? <HoldToTalkButton {...props} /> : null;
+}
+
+function HoldToTalkButton({
   onText,
   hint = "",
   compact = false,

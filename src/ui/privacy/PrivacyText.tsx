@@ -4,7 +4,7 @@
  * worker/agent/session-agent.ts (mirror, expire) and worker/media.ts (keepsFiles), the /admin gate
  * in worker/admin.ts (SHAREABLE). Change the code and this text together.
  */
-export const PRIVACY_UPDATED = "November 9, 2026";
+export const PRIVACY_UPDATED = "December 9, 2026";
 
 export function PrivacyText() {
   return (
@@ -23,7 +23,7 @@ export function PrivacyText() {
         <li>If you do let us save it, it is <b>deleted automatically 30 days</b> after you started. Uploaded files (CV, LinkedIn PDF, AI-app export), the text we pull out of them and selfies are deleted after <b>7 days</b>, and they are <b>encrypted</b> with our own key before they are stored.</li>
         <li>You can <b>delete everything now</b>, at any time, with one button. It is in the game, on the last screen and on the privacy page (/privacy).</li>
         <li>Separately, you choose whether the two of us may <b>read your saved life</b> to fix and improve the app. This is ticked for you too. If you untick it, our admin page shows us only your play record, not your life.</li>
-        <li><b>Nobody trains an AI model on your data.</b> We don't train models at all, and the AI service we use (Google's Gemini on Google Cloud) is contractually not allowed to use it to train theirs.</li>
+        <li><b>Nobody trains an AI model on your data.</b> We don't train models at all, and the AI services we use (Anthropic's Claude for the writing, Cloudflare Workers AI for portraits) do not use it to train theirs, under their terms.</li>
         <li>No accounts, no email address, no ads, no analytics or tracking scripts, no selling or sharing your data with anyone.</li>
       </ul>
 
@@ -38,14 +38,13 @@ export function PrivacyText() {
       <ul>
         <li><b>The start form:</b> your first name (any name works), your age, your city and country, what's been on your mind, the speed you picked, and, if you set them, how you look (hair, skin tone, glasses, facial hair, gender) and your display currency. We never ask for, guess or use your race or ethnicity.</li>
         <li><b>Your answers:</b> the warm-up questions, every small and big decision you answer (including what you type in your own words), the life settings you nudge, letters and the conversation you have with any version of yourself at the end.</li>
-        <li><b>Voice, if you use the microphone:</b> the recording is sent to the AI to be turned into text and then dropped. We keep the text, not the audio.</li>
         <li><b>Optional uploads:</b> a CV, a LinkedIn PDF or an export from an AI app. Text is extracted in your browser where possible; a scanned PDF is read by the AI.</li>
         <li><b>An optional selfie,</b> used once to draw your illustrated portrait.</li>
       </ul>
       <p>
         <b>What we make from it:</b> a profile of you (facts, worries, values and the exact quotes the story cites), each year of the life you
         choose and the up to three lives you didn't, the turning points, money projections, the verdicts at the end, illustrated portraits of
-        you at different ages, and spoken lines in a "future you" voice.
+        you at different ages.
       </p>
       <p>
         <b>What we collect without you typing it:</b> very little. Cloudflare tells our server which country a request comes from. Your
@@ -60,7 +59,7 @@ export function PrivacyText() {
 
       <h3>Why we use it</h3>
       <p>
-        To run the game: to build your profile, write your years and decisions, draw your portraits and voice your future self. If you agree,
+        To run the game: to build your profile, write your years and decisions, and draw your portraits. If you agree,
         also to improve it: the two of us may read saved lives to find bugs (a wrong city, a repeated question, a bad cost) and make the next
         version better. That is the whole list. We don't use your data for advertising, we don't build profiles of you outside this game, we
         don't sell it, and we don't share it with anyone except the two service providers below, only so the game can run.
@@ -92,15 +91,18 @@ export function PrivacyText() {
           Cloudflare's request logs for our service are kept for a few days; we never write what you type into those logs.
         </li>
         <li>
-          <b>Google LLC (Google Cloud)</b> runs the AI. We send it your words, your profile and the life so far each time it writes a year,
-          a decision, a portrait or a voice line, through Google Cloud's Vertex AI / Agent Platform using Gemini models (Gemini Flash and
-          Flash-Lite for writing, an image model for portraits, and a speech model for the future-you voice; Flash-Lite also turns voice recordings into text). Under Google Cloud's terms for
-          this service, Google does not use customer data to train or fine-tune its models without the customer's permission, and we have
-          not given it. Google may hold requests briefly to run, cache and protect its service, as its documentation describes.
+          <b>Anthropic, PBC</b> runs the AI that writes. We send it your words, your profile and the life so far each time it writes a
+          year or a decision, or reads a scanned PDF you uploaded, through Anthropic's Claude API (Claude Sonnet and Claude Haiku). Under
+          Anthropic's commercial terms it does not use what we send to train its models. Anthropic may keep requests for a limited time
+          (up to about 30 days, per its documentation) to run and protect its service.
         </li>
         <li>
-          <b>Google Search, once.</b> At the start, the AI may run a Google Search to check public facts about things you named, such as
-          your employer, your school or your city, so the story doesn't invent them. Those searches are made by Google from what you wrote.
+          <b>Portraits are drawn on Cloudflare.</b> If you add a selfie or pick a look, that image or description goes to an image model
+          on Cloudflare Workers AI to draw your illustrated portrait. Cloudflare states that it does not use this content to train models.
+        </li>
+        <li>
+          <b>A web search, once.</b> At the start, the AI may search the web to check public facts about things you named, such as your
+          employer, your school or your city, so the story doesn't invent them. Those searches are made by Anthropic from what you wrote.
         </li>
       </ul>
       <p>Requests to both companies may be processed in the United States or wherever their networks run them.</p>
